@@ -3999,11 +3999,6 @@
     "Linux заблокировал авторизацию TAP (NoNewPrivs). Остановите службу VPN, закройте OpenRad и откройте его из меню приложений.",
     "Linux đã chặn quyền TAP (NoNewPrivs). Dừng dịch vụ VPN, đóng OpenRad rồi mở lại từ menu ứng dụng."
   ],
-  "Membership exceeds the supported roster budget": [
-    "A lista de membros excedeu o limite do OpenRad. Reduza o número de redes associadas ao perfil.",
-    "Список участников превышает лимит OpenRad. Уменьшите число сетей профиля.",
-    "Danh sách thành viên vượt giới hạn OpenRad. Hãy giảm số mạng của hồ sơ."
-  ],
   "TAP authorization failed; allow the system permission dialog and retry. A running Polkit authentication agent is required.": [
     "A autorização TAP falhou; autorize na janela de permissão do sistema e tente novamente. É preciso ter um agente de autenticação Polkit em execução.",
     "Не удалось получить права для TAP; разрешите действие в системном диалоге и повторите попытку. Нужен работающий агент аутентификации Polkit.",
@@ -4828,6 +4823,11 @@
     "Preferências de rede salvas",
     "Сетевые настройки сохранены",
     "Đã lưu tùy chọn mạng"
+  ],
+  "Too many network members": [
+    "Limite de membros atingido",
+    "Превышен лимит участников",
+    "Quá nhiều thành viên mạng"
   ],
   "Membership exceeds the supported roster budget": [
     "A lista de membros excede os limites suportados",

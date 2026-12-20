@@ -300,7 +300,7 @@ fn authorize_helper(
     authorize_with_commands(sudo, polkit, cancelled)
 }
 fn check_helper_policy(flag: i32) -> Result<()> {
-    anyhow::ensure!(flag != 1, "Linux blocked TAP authorization (NoNewPrivs). Stop the VPN service, close OpenRad and reopen it from the desktop application menu.");
+    anyhow::ensure!(flag != 1, super::RESTRICTED_TAP_MESSAGE);
     Ok(())
 }
 
