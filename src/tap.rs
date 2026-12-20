@@ -10,6 +10,8 @@ mod implementation;
 mod implementation;
 pub use implementation::*;
 
+pub const RESTRICTED_TAP_MESSAGE: &str = "Linux blocked TAP authorization (NoNewPrivs). Stop the VPN service, close OpenRad and reopen it from the desktop application menu.";
+
 pub const DEFAULT_LINUX_INTERFACE_NAME: &str = "radminvpn0";
 
 /// Linux IFNAMSIZ is 16 bytes including the terminating NUL. Names stay

@@ -1949,7 +1949,14 @@ impl App {
             ),
             Phase::Error => (
                 language.text("Connection needs attention"),
-                language.text("Your saved identity is kept safe"),
+                if self
+                    .message
+                    .contains("Membership exceeds the supported roster budget")
+                {
+                    language.text("Too many network members")
+                } else {
+                    language.text("Your saved identity is kept safe")
+                },
                 red(),
             ),
             Phase::Disconnected => (
@@ -2098,6 +2105,10 @@ impl App {
             egui::Frame::new().fill(amber().gamma_multiply(0.08)).stroke(Stroke::new(1., amber().gamma_multiply(0.3))).corner_radius(10).inner_margin(16).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.label(RichText::new(language.message(&error)).color(amber()));
+                // Retrying in the same restricted daemon cannot open a Polkit dialog.
+                if error == openrad::tap::RESTRICTED_TAP_MESSAGE {
+                    return;
+                }
                 ui.label(RichText::new(language.text(if self.windows_platform() { "Windows: run OpenRad-Setup.exe to install or repair the TAP adapter, then retry. Administrator approval is requested automatically." } else { "Linux: allow the system permission dialog for TAP setup, then retry if needed. A running Polkit authentication agent is required. The desktop stays unprivileged." })).size(12.).color(muted()));
                 ui.add_space(6.); if ui.button(language.text("Retry interface setup")).clicked() { self.command(Command::RetryInterface); }
             });

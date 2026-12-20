@@ -2411,7 +2411,9 @@ pub fn run(
                     )
                 });
                 for rid in queued.iter().copied() {
-                    if workers.len() + retired.len() >= MAX_ROSTER_PEERS {
+                    // Offline roster entries must not expand the live worker budget.
+                    const MAX_PEER_WORKERS: usize = 1024;
+                    if workers.len() + retired.len() >= MAX_PEER_WORKERS {
                         break;
                     }
                     let is_incoming = pending.contains(&rid);
