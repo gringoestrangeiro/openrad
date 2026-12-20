@@ -122,3 +122,13 @@ cargo test -p openrad-client --test linux_interface --locked -- --ignored
 ```
 
 It does not contact public peers. No GUI is required.
+
+### Restricted launchers
+
+When the service inherits Linux NoNewPrivs, neither sudo nor pkexec can
+elevate the TAP helper. Retrying inside that service cannot open a dialog.
+Disconnect, close the desktop and run `openrad stop` for the same profile
+if the service is still running. Reopen OpenRad from your desktop application
+menu and connect again. Keep the app unprivileged. Do not change permissions
+on pkexec or disable system security policies. On a managed workstation,
+ask the administrator about an approved TAP setup.

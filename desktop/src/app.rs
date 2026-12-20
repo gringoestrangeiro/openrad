@@ -1949,7 +1949,14 @@ impl App {
             ),
             Phase::Error => (
                 language.text("Connection needs attention"),
-                language.text("Your saved identity is kept safe"),
+                if self
+                    .message
+                    .contains("Membership exceeds the supported roster budget")
+                {
+                    language.text("Membership exceeds the supported roster budget")
+                } else {
+                    language.text("Your saved identity is kept safe")
+                },
                 red(),
             ),
             Phase::Disconnected => (

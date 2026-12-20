@@ -291,10 +291,19 @@ fn authorize_helper(
     arguments: &[std::ffi::OsString],
     cancelled: &AtomicBool,
 ) -> Result<File> {
+    // SAFETY: PR_GET_NO_NEW_PRIVS is read-only and takes four zero arguments.
+    // If the kernel cannot report it, preserve the existing authorization path.
+    let flag = unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0usize, 0usize, 0usize, 0usize) };
+    check_helper_policy(flag)?;
     let mut polkit = Command::new("/usr/bin/pkexec");
     polkit.arg("--disable-internal-agent").args(arguments);
     authorize_with_commands(sudo, polkit, cancelled)
 }
+fn check_helper_policy(flag: i32) -> Result<()> {
+    anyhow::ensure!(flag != 1, "Linux blocked TAP authorization (NoNewPrivs). Stop the VPN service, close OpenRad and reopen it from the desktop application menu.");
+    Ok(())
+}
+
 fn authorize_with_commands(sudo: Command, polkit: Command, cancelled: &AtomicBool) -> Result<File> {
     if let Some(file) = run_helper(sudo, Duration::from_secs(15), cancelled)? {
         return Ok(file);
@@ -573,6 +582,16 @@ fn receive_fd(socket: RawFd) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restricted_launcher_reports_policy_instead_of_missing_polkit_agent() {
+        assert!(check_helper_policy(1)
+            .unwrap_err()
+            .to_string()
+            .contains("NoNewPrivs"));
+        assert!(check_helper_policy(0).is_ok());
+        assert!(check_helper_policy(-1).is_ok());
+    }
 
     #[test]
     fn configured_name_is_forwarded_to_the_privileged_helper() {

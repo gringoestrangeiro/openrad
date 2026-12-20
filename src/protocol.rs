@@ -696,7 +696,7 @@ fn event_member(fields: &[Record<'_>]) -> Result<u64> {
     ensure!(ids.next().is_none(), "too many member event identifiers");
     Ok(member)
 }
-pub const MAX_ROSTER_PEERS: usize = 1024;
+pub const MAX_ROSTER_PEERS: usize = 4096;
 pub const MAX_ROSTER_NETWORKS: usize = 256;
 const MAX_ROSTER_LINKS: usize = 16384;
 const MAX_ROSTER_TEXT_BYTES: usize = 1024 * 1024;
@@ -1065,6 +1065,7 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(membership.peers.len(), MAX_ROSTER_PEERS);
+        assert!(membership.peers.contains_key(&1025));
         assert!(membership
             .snapshot(&snapshot_of(vec![full_peer(
                 MAX_ROSTER_PEERS as u64 + 1,

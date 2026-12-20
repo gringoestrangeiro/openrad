@@ -3994,6 +3994,16 @@
     "Настройка TAP запрашивает права через системный диалог. Если он не появляется, проверьте работу Polkit и его агента аутентификации, затем повторите настройку интерфейса.",
     "Thiết lập TAP yêu cầu cấp quyền qua hộp thoại hệ thống. Nếu hộp thoại không xuất hiện, kiểm tra Polkit và trình xác thực đang chạy, rồi thử thiết lập giao diện mạng lại."
   ],
+  "Linux blocked TAP authorization (NoNewPrivs). Stop the VPN service, close OpenRad and reopen it from the desktop application menu.": [
+    "O Linux bloqueou a autorização TAP (NoNewPrivs). Pare o serviço VPN, feche o OpenRad e reabra pelo menu de aplicativos.",
+    "Linux заблокировал авторизацию TAP (NoNewPrivs). Остановите службу VPN, закройте OpenRad и откройте его из меню приложений.",
+    "Linux đã chặn quyền TAP (NoNewPrivs). Dừng dịch vụ VPN, đóng OpenRad rồi mở lại từ menu ứng dụng."
+  ],
+  "Membership exceeds the supported roster budget": [
+    "A lista de membros excedeu o limite do OpenRad. Reduza o número de redes associadas ao perfil.",
+    "Список участников превышает лимит OpenRad. Уменьшите число сетей профиля.",
+    "Danh sách thành viên vượt giới hạn OpenRad. Hãy giảm số mạng của hồ sơ."
+  ],
   "TAP authorization failed; allow the system permission dialog and retry. A running Polkit authentication agent is required.": [
     "A autorização TAP falhou; autorize na janela de permissão do sistema e tente novamente. É preciso ter um agente de autenticação Polkit em execução.",
     "Не удалось получить права для TAP; разрешите действие в системном диалоге и повторите попытку. Нужен работающий агент аутентификации Polkit.",
