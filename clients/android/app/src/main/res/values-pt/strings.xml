@@ -190,4 +190,6 @@
     <string name="block_added">Bloqueio furtivo aplicado a %1$s</string>
     <string name="block_removed">Bloqueio furtivo removido de %1$s</string>
     <string name="preferences_save_failed">Não foi possível salvar as preferências. Os valores anteriores foram mantidos.</string>
+    <string name="tap_restricted_launcher">O Linux bloqueou a autorização TAP (NoNewPrivs). Pare o serviço VPN, feche o OpenRad e reabra pelo menu de aplicativos.</string>
+    <string name="roster_limit_title">Limite de membros atingido</string>
 </resources>

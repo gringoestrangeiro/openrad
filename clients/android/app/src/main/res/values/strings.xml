@@ -198,4 +198,6 @@
     <string name="block_limit">Stealth block supports at most %1$d addresses</string>
     <string name="block_added">Stealth block applied to %1$s</string>
     <string name="block_removed">Stealth block removed from %1$s</string>
+    <string name="tap_restricted_launcher">Linux blocked TAP authorization (NoNewPrivs). Stop the VPN service, close OpenRad and reopen it from the desktop application menu.</string>
+    <string name="roster_limit_title">Too many network members</string>
 </resources>
