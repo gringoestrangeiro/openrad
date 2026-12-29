@@ -760,6 +760,13 @@ class Engine:
         self.on_frame = lambda rid, frame: None
         self.frame_listeners = set()
         self.tap = None
+        # Chat runs on the control session, independent of the single
+        # correlated network-operation slot (see docs/CHAT.md).
+        self.chat, self.chat_listeners = p.ChatState(identity.rid), set()
+        self.chat.names[identity.rid] = identity.node_name
+        self.chat_commands, self.chat_pending = queue.Queue(32), {}
+        self.chat_request, self.chat_local_id = 0, 0
+        self.chat_deferred, self.chat_next_send = deque(), 0
         self.thread = threading.Thread(target=self.run, name='control', daemon=True)
 
     def report(self, event, **details):
@@ -777,6 +784,24 @@ class Engine:
     def remove_frame_listener(self, callback):
         with self.lock:
             self.frame_listeners.discard(callback)
+
+    def add_chat_listener(self, callback):
+        with self.lock:
+            self.chat_listeners.add(callback)
+
+    def remove_chat_listener(self, callback):
+        with self.lock:
+            self.chat_listeners.discard(callback)
+
+    def _chat_publish(self, event):
+        with self.lock:
+            listeners = tuple(self.chat_listeners)
+        for callback in listeners:
+            try:
+                callback(event)
+            except Exception as exc:
+                self.count('chat_listener_failed')
+                self.report('chat_listener_failed', error=type(exc).__name__)
 
     def save_settings(self):
         private_json(self.profile.path / 'settings.json', dict(force_relay=self.force_relay, networks=sorted(self.selected)))
@@ -897,8 +922,11 @@ class Engine:
         with self.lock:
             if op == 38:
                 self.membership.snapshot(data)
+                self.chat.snapshot(data)
             elif op in (41, 42):
                 self.membership.changes(data)
+                self.chat.changes(data)
+                self.chat.prune(self.membership.networks)
             if op == 11:
                 cid, rid, password = connection_details(data)
                 duplicate = cid in self.pending or any(o['rid'] == rid for o in self.pending.values())
@@ -1007,6 +1035,298 @@ class Engine:
             raise ValueError('unknown command')
         return None
 
+    # Chat (docs/CHAT.md). Every send happens on the control thread.
+    CHAT_TIMEOUT = 20
+    # The service refuses a second message within ~1-2 s (error 30, also after
+    # a refused attempt); 2 s spacing was always accepted in live tests.
+    CHAT_SPACING, CHAT_RATE_LIMITED, CHAT_ATTEMPTS, CHAT_QUEUE_WAIT = 2.0, 30, 5, 90
+    CHAT_PACED = (2, 3)  # send, edit
+    CHAT_UNACKNOWLEDGED = (10, 11)  # status and typing are fire-and-forget
+    CHAT_ERRORS = {20: 'not permitted for this message or chat',
+                   30: 'sending too fast (server flood limit)'}
+
+    def _chat_target(self, body):
+        """Resolve chat_id, network (name or ID) or peer rid to a chat entry."""
+        with self.lock:
+            if body.get('chat_id') is not None:
+                entry = self.chat.find(chat_id=int(body['chat_id']))
+                if entry is None:
+                    raise ValueError('unknown chat ID')
+                return dict(entry)
+            if body.get('network') is not None:
+                network = body['network']
+                if not isinstance(network, str):
+                    raise ValueError('network must be a name or hex network ID')
+                entry = self.chat.find(network=network)
+                if entry is None:
+                    raise ValueError('network chat unavailable; join the network first')
+                return dict(entry)
+            if body.get('rid') is not None:
+                rid = int(body['rid'])
+                if not 0 < rid < 1 << 64 or rid == self.identity.rid:
+                    raise ValueError('invalid peer RID')
+                entry = self.chat.find(rid=rid)
+                return dict(entry) if entry else dict(type='private', peer=rid, chat_id=None)
+        raise ValueError('chat target requires chat_id, network or rid')
+
+    def _chat_request(self, control, kind, callback, finish, attempts=0, queued=None, **fields):
+        now = time.monotonic()
+        queued = now if queued is None else queued
+        if kind in self.CHAT_PACED and (now < self.chat_next_send or self.chat_deferred):
+            if len(self.chat_deferred) >= 64:
+                raise ValueError('chat send queue is full')
+            p.build_chat_command(1, 1, kind, **fields)  # Reject invalid input now.
+            self.chat_deferred.append((kind, callback, finish, attempts, queued, fields))
+            return
+        self.chat_request = self.chat_request % 0xffffffff + 1
+        request = self.chat_request
+        packet = p.build_chat_command(request, request, kind, **fields)
+        self.chat_pending[request] = dict(kind=kind, callback=callback, finish=finish, fields=fields,
+            attempts=attempts, queued=queued, until=now + self.CHAT_TIMEOUT)
+        if kind in self.CHAT_PACED:
+            self.chat_next_send = now + self.CHAT_SPACING
+        control.send(packet)
+        self.count('chat_commands')
+        if kind in self.CHAT_UNACKNOWLEDGED:
+            self.chat_pending.pop(request)
+            result = finish(dict(request_id=request, error=0, message_ids=[], messages=[], nodes=[]))
+            if result is not None:
+                callback(result)
+
+    def _chat_nodes(self, control, rids, callback, finish):
+        """Op 49: resolve node names for RIDs outside our memberships."""
+        self.chat_request = self.chat_request % 0xffffffff + 1
+        request = self.chat_request
+        packet = p.build_chat_get_nodes(request, rids)
+        self.chat_pending[request] = dict(kind='nodes', callback=callback, finish=finish, fields={},
+            attempts=self.CHAT_ATTEMPTS, queued=time.monotonic(), until=time.monotonic() + self.CHAT_TIMEOUT)
+        control.send(packet)
+
+    def _chat_publish_named(self, control, event):
+        """Publish after one op-49 name lookup (public chats); unnamed on failure."""
+        def publish(_=None):
+            with self.lock:
+                event['author_name'] = self.chat.names.get(event['author'])
+            self._chat_publish(event)
+        try:
+            self._chat_nodes(control, [event['author']], publish, publish)
+        except (OSError, ValueError):
+            publish()
+
+    def _chat_flush(self, control):
+        now = time.monotonic()
+        while self.chat_deferred and now - self.chat_deferred[0][4] > self.CHAT_QUEUE_WAIT:
+            self.chat_deferred.popleft()[1](dict(ok=False, error='chat send queue timed out'))
+        if self.chat_deferred and now >= self.chat_next_send:
+            kind, callback, finish, attempts, queued, fields = self.chat_deferred.popleft()
+            pending, self.chat_deferred = self.chat_deferred, deque()
+            try:
+                self._chat_request(control, kind, callback, finish, attempts, queued, **fields)
+            except ValueError as exc:
+                callback(dict(ok=False, error=str(exc)))
+            finally:
+                pending.extend(self.chat_deferred)
+                self.chat_deferred = pending
+
+    def _chat_open(self, control, rid, callback, then):
+        def opened(reply):
+            if not reply.get('chat_id'):
+                raise ValueError('server did not return a private chat')
+            with self.lock:
+                entry = self.chat.chats.setdefault(reply['chat_id'],
+                    dict(chat_id=reply['chat_id'], type='private'))
+                entry['peer'] = rid
+                entry.pop('closed', None)
+                for node in reply['nodes']:
+                    if node['rid'] == rid and node['name']:
+                        entry['name'] = self.chat.names[rid] = node['name']
+                entry.setdefault('name', self.chat.names.get(rid))
+                for message in reply['messages']:
+                    self.chat.add_message(message)
+                entry = dict(entry)
+            return then(entry)
+        self._chat_request(control, p.CHAT_TYPES['open_private'], callback, opened, rid=rid)
+
+    def _chat_start(self, control, body, callback):
+        action = body['op']
+        if action == 'chat_list':
+            with self.lock:
+                chats = sorted((dict(c) for c in self.chat.chats.values()),
+                               key=lambda c: c.get('last_message_id', 0), reverse=True)
+            callback(dict(ok=True, rid=self.identity.rid, chats=chats))
+            return
+        if action == 'chat_open':
+            rid = int(body['rid'])
+            if not 0 < rid < 1 << 64 or rid == self.identity.rid:
+                raise ValueError('invalid peer RID')
+            self._chat_open(control, rid, callback, lambda entry: dict(ok=True, **entry))
+            return
+        target = self._chat_target(body)
+
+        def with_chat(run):
+            if target['chat_id'] is None:
+                if action != 'chat_send':
+                    raise ValueError('no private chat with this peer; send a message first')
+                self._chat_open(control, target['peer'], callback, run)
+                return
+            run(target)
+
+        if action == 'chat_send':
+            text = body.get('text')
+            p.utf8z(0x0e000386, text)  # Validate before any server round trip.
+
+            def send(entry):
+                self.chat_local_id = self.chat_local_id % 0xffffffff + 1
+                def sent(reply):
+                    message_id = reply['message_ids'][0] if reply['message_ids'] else None
+                    with self.lock:
+                        current = self.chat.chats.get(entry['chat_id'])
+                        if current is not None and message_id:
+                            current['last_message_id'] = max(message_id, current.get('last_message_id', 0))
+                    return dict(ok=True, chat_id=entry['chat_id'], type=entry['type'],
+                        message_id=message_id, time_ms=p.chat_time_ms(message_id))
+                self._chat_request(control, p.CHAT_TYPES['send'], callback, sent,
+                    chat_id=entry['chat_id'], local_id=self.chat_local_id, text=text)
+            with_chat(send)
+        elif action == 'chat_history':
+            count = int(body.get('count', 50))
+            if not 1 <= count <= 200:
+                raise ValueError('history count must be 1–200')
+            before, after = body.get('before'), body.get('after')
+            if before is not None and after is not None:
+                raise ValueError('use before or after, not both')
+
+            def history(entry):
+                last = entry.get('last_message_id', 0)
+                # Public snapshots may omit the latest message ID; anchor at "now".
+                anchor = int(after if after is not None else before if before is not None
+                             else last or p.chat_now_id())
+                def loaded(reply):
+                    messages = sorted(reply['messages'], key=lambda m: m['message_id'])
+                    messages = messages[:count] if after is not None else messages[-count:]
+                    with self.lock:
+                        for message in reply['messages']:
+                            self.chat.add_message(message)
+                        unknown = sorted({m['author'] for m in messages} - set(self.chat.names))
+                    def named(_=None):
+                        with self.lock:
+                            for message in messages:
+                                message['author_name'] = self.chat.names.get(message['author'])
+                        return dict(ok=True, chat_id=entry['chat_id'], type=entry['type'],
+                                    name=entry.get('name'), messages=messages)
+                    if not unknown:
+                        return named()
+                    self._chat_nodes(control, unknown[:50], callback, named)
+                    return None
+                direction = p.CHAT_HISTORY_DIRECTIONS['after' if after is not None else 'before']
+                self._chat_request(control, p.CHAT_TYPES['history'], callback, loaded,
+                    chat_id=entry['chat_id'], message_ids=(anchor,), direction=direction,
+                    inclusive=bool(last) and before is None and after is None)
+            with_chat(history)
+        elif action in ('chat_read', 'chat_typing', 'chat_close', 'chat_edit', 'chat_delete'):
+            def simple(entry):
+                fields = dict(chat_id=entry['chat_id'])
+                if action == 'chat_read':
+                    message_id = int(body.get('message_id') or entry.get('last_message_id') or 0)
+                    status = {'delivered': 2, 'read': 3}.get(body.get('status', 'read'))
+                    if not message_id or status is None:
+                        raise ValueError('chat_read needs a message and status delivered or read')
+                    kind = 'status'
+                    fields.update(message_ids=(message_id,), status=status)
+                elif action == 'chat_edit':
+                    kind = 'edit'
+                    fields.update(message_ids=(int(body['message_id']),), text=body.get('text'))
+                elif action == 'chat_delete':
+                    ids = body.get('message_ids') or [body.get('message_id')]
+                    kind = 'delete'
+                    fields.update(message_ids=tuple(int(i) for i in ids))
+                else:
+                    kind = action[5:]
+                    if kind == 'close' and entry['type'] != 'private':
+                        raise ValueError('only private chats can be closed')
+                self._chat_request(control, p.CHAT_TYPES[kind], callback,
+                    lambda reply: dict(ok=True, chat_id=entry['chat_id']), **fields)
+            with_chat(simple)
+        else:
+            raise ValueError('unknown chat command')
+
+    def _chat_expire(self):
+        now = time.monotonic()
+        for request in [r for r, item in self.chat_pending.items() if now >= item['until']]:
+            self.chat_pending.pop(request)['callback'](dict(ok=False, error='chat request timed out'))
+
+    def _chat_fail_pending(self, error):
+        pending, self.chat_pending = self.chat_pending, {}
+        for item in pending.values():
+            item['callback'](dict(ok=False, error=error))
+        deferred, self.chat_deferred = self.chat_deferred, deque()
+        for item in deferred:
+            item[1](dict(ok=False, error=error))
+
+    def _chat_control(self, control, data):
+        op = p.operation(data)
+        if op == p.CHAT_REPLY:
+            reply = p.chat_reply(data)
+            item = self.chat_pending.pop(reply['request_id'], None)
+            if item is None:
+                self.count('chat_reply_unmatched')
+                return
+            if reply['error'] == self.CHAT_RATE_LIMITED and item['attempts'] + 1 < self.CHAT_ATTEMPTS:
+                self.count('chat_rate_limited')
+                self.chat_next_send = time.monotonic() + self.CHAT_SPACING
+                self.chat_deferred.appendleft((item['kind'], item['callback'], item['finish'],
+                                               item['attempts'] + 1, item['queued'], item['fields']))
+                return
+            if reply['error']:
+                error = self.CHAT_ERRORS.get(reply['error'], 'chat request refused')
+                item['callback'](dict(ok=False, error=f"{error} (server error {reply['error']})"))
+                return
+            try:
+                result = item['finish'](reply)
+            except (ValueError, KeyError, TypeError) as exc:
+                result = dict(ok=False, error=str(exc))
+            if result is not None:
+                item['callback'](result)
+        elif op == p.CHAT_NODES:
+            reply = p.chat_nodes(data)
+            with self.lock:
+                for node in reply['nodes']:
+                    if node['name']:
+                        self.chat.names[node['rid']] = node['name']
+            item = self.chat_pending.pop(reply['request_id'], None)
+            if item is not None:
+                result = item['finish'](reply)
+                if result is not None:
+                    item['callback'](result)
+        elif op == p.CHAT_EVENTS:
+            events = p.chat_events(data)
+            # A first private message arrives with its 0x1347 chat in one record.
+            events.sort(key=lambda event: event['event'] != 'private_chat')
+            for event in events:
+                with self.lock:
+                    fresh = self.chat.apply(event)
+                    entry = self.chat.chats.get(event['chat_id'], {})
+                    if event['event'] == 'message':
+                        event['author_name'] = self.chat.names.get(event['author'])
+                    event.update(chat_type=entry.get('type'), chat_name=entry.get('name'))
+                    if entry.get('network_id'):
+                        event['network_id'] = entry['network_id']
+                    if entry.get('peer'):
+                        event['peer'] = entry['peer']
+                self.count(f"chat_event_{event['event']}")
+                if fresh:
+                    event['own'] = event.get('author') == self.identity.rid
+                    if event['event'] == 'message' and event['author_name'] is None:
+                        self._chat_publish_named(control, event)
+                    else:
+                        self._chat_publish(event)
+                    if (event['event'] == 'message' and not event['own'] and event['chat_type'] == 'private'
+                            and 'changed_ms' not in event and not event['deleted']):
+                        # Delivery receipt (status 2), as the peer's Radmin client shows it.
+                        self._chat_request(control, p.CHAT_TYPES['status'], lambda result: None,
+                            lambda reply: None, chat_id=event['chat_id'],
+                            message_ids=(event['message_id'],), status=2)
+
     def run(self):
         retry, sequence, active = 1, 1, None
         host, redirected = self.identity.server_address, set()
@@ -1018,10 +1338,14 @@ class Engine:
                 control = Control.login(host, self.identity, self.modulus, stop=self.stop, port=self.port)
                 receiver, until = p.Registration(), time.monotonic() + 20
                 members = p.Membership(self.identity.rid)
+                chats = p.ChatState(self.identity.rid)
+                chats.names[self.identity.rid] = self.identity.node_name
+                chats.messages = self.chat.messages  # Keep the log across reconnects.
                 for _ in range(64):
                     data = control.receive(until)
                     _, assignment = receiver.receive(data)
                     members.snapshot(data)
+                    chats.snapshot(data)
                     if assignment:
                         self.identity = replace(self.identity, ipv4=assignment.ipv4, address=assignment.address, server_address=host)
                         save_identity(self.profile.path / 'identity.json', self.identity)
@@ -1029,7 +1353,7 @@ class Engine:
                 else:
                     raise ValueError('login did not return a VIP')
                 with self.lock:
-                    self.membership = members
+                    self.membership, self.chat = members, chats
                     self.route_ip = control.stream.sock.getsockname()[0]
                     self.state, self.error = 'online', None
                 self.report('online', rid=self.identity.rid, vip=self.identity.ipv4)
@@ -1045,6 +1369,17 @@ class Engine:
                             control.send(self.wire.get_nowait())
                         except queue.Empty:
                             break
+                    for _ in range(8):
+                        try:
+                            body, callback = self.chat_commands.get_nowait()
+                        except queue.Empty:
+                            break
+                        try:
+                            self._chat_start(control, body, callback)
+                        except (ValueError, KeyError, TypeError) as exc:
+                            callback(dict(ok=False, error=str(exc)))
+                    self._chat_flush(control)
+                    self._chat_expire()
                     if active is None:
                         try:
                             body, callback = self.commands.get_nowait()
@@ -1085,11 +1420,17 @@ class Engine:
                     except TimeoutError:
                         continue
                     self.control_data(data)
+                    try:
+                        self._chat_control(control, data)
+                    except ValueError as exc:
+                        self.count('chat_invalid')
+                        self.report('chat_invalid', error=str(exc))
                     if active:
                         try:
                             if active['kind'] == 'network':
                                 with self.lock:
                                     send, result = active['op'].handle(data, self.membership)
+                                    self.chat.prune(self.membership.networks)
                                 if send:
                                     control.send(send)
                             elif p.operation(data) == 45:
@@ -1133,6 +1474,7 @@ class Engine:
                 if active:
                     active['callback'](dict(ok=False, error='control connection closed'))
                     active = None
+                self._chat_fail_pending('control connection closed')
                 if control:
                     control.close()
                 with self.lock:
@@ -1157,6 +1499,12 @@ class Engine:
         if body.get('op') == 'stop':
             callback(dict(ok=True, stopping=True))
             self.stop.set()
+            return
+        if str(body.get('op', '')).startswith('chat_'):
+            try:
+                self.chat_commands.put_nowait((body, callback))
+            except queue.Full:
+                raise ValueError('chat command queue is full') from None
             return
         try:
             self.commands.put_nowait((body, callback))

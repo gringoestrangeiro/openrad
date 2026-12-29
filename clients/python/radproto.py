@@ -1560,6 +1560,368 @@ class NetworkOperation:
         return None, None
 
 
+# chat_protocol: Radmin VPN chat through the coordination server (ROL client
+# ops 48/49, server ops 47/48/49). Layouts follow RvControlSvc rvpn::chat:
+# CChatCommand 0x4B0790/0x4B0B00, CMessage 0x4D7680/0x4D7A10, reply 0x4C5310,
+# events 0x4C63E0, private chat 0x4D6A50. See docs/CHAT.md.
+
+CHAT_COMMAND, CHAT_GET_NODES = 48, 49           # client operations
+CHAT_REPLY, CHAT_EVENTS, CHAT_NODES = 47, 48, 49  # server operations
+# Message IDs are snowflakes: milliseconds since 2022-01-01T00:00:00Z << 22.
+CHAT_EPOCH_MS = 1640995200000
+CHAT_TEXT_LIMIT = 4096
+# CChatCommand types (0x01000380). Names follow the service's reply handlers
+# and live replies; 12 is rejected by the vendor validator.
+CHAT_TYPES = {
+    'open_private': 0, 'close': 1, 'send': 2, 'edit': 3, 'delete': 4,
+    'add_member': 5, 'remove_member': 6, 'block': 7, 'unblock': 8,
+    'history': 9, 'status': 10, 'typing': 11, 'report': 13, 'network_chat': 14,
+}
+CHAT_HISTORY_DIRECTIONS = {'before': 0, 'after': 1, 'around': 2, 'ids': 3}
+CHAT_MESSAGE_KINDS = {0: 'text', 1: 'private_chat_created', 137: 'member_left',
+                      138: 'member_joined'}
+CHAT_STATUSES = {1: 'sent', 2: 'delivered', 3: 'read'}
+
+
+def utf8z(tag, text):
+    """Kind-0x0E string: UTF-8 with one NUL terminator (0x473050)."""
+    if not isinstance(text, str) or not text or '\0' in text:
+        raise ValueError('chat text must be a nonempty string without NUL')
+    encoded = text.encode('utf-8')
+    if len(encoded) > CHAT_TEXT_LIMIT:
+        raise ValueError(f'chat text exceeds {CHAT_TEXT_LIMIT} UTF-8 bytes')
+    return tlv(tag, encoded + b'\0')
+
+
+def decode_utf8z(record):
+    value = record.value
+    if not value or value[-1] != 0 or len(value) > 65536:
+        raise ValueError('invalid chat text terminator or length')
+    try:
+        decoded = value[:-1].decode('utf-8')
+    except UnicodeError:
+        raise ValueError('invalid chat text encoding') from None
+    if '\0' in decoded:
+        raise ValueError('embedded NUL in chat text')
+    return decoded
+
+
+def decode_optional_text(record):
+    """UTF-16BE text where the service may send an empty value (only U+0001)."""
+    if record is None or record.value == b'\0\1':
+        return ''
+    return decode_text(record)
+
+
+def chat_now_id():
+    """Largest snowflake for the current millisecond: a 'before now' history anchor."""
+    import time
+    return ((int(time.time() * 1000) - CHAT_EPOCH_MS) << 22) | ((1 << 22) - 1)
+
+
+def chat_time_ms(message_id):
+    return (message_id >> 22) + CHAT_EPOCH_MS if message_id else None
+
+
+def filetime_ms(record):
+    """Kind-0x04 timestamp: 64-bit FILETIME (100 ns since 1601-01-01 UTC)."""
+    if len(record.value) != 8:
+        raise ValueError('chat timestamp requires eight bytes')
+    value = int.from_bytes(record.value, 'big')
+    return value // 10000 - 11644473600000 if value else None
+
+
+def _u64s(records, tag):
+    return [read_u64(record) for record in records if record.tag == tag]
+
+
+def build_chat_command(request_id, sequence, kind, *, rid=0, chat_id=0, network_id=None,
+                       local_id=0, message_ids=(), text=None, status=None, direction=None,
+                       inclusive=None, reason=None):
+    """Client op 48: 0x1348 {request, sequence, 0x1352 CChatCommand}."""
+    if kind not in CHAT_TYPES.values() or not 0 < request_id < 1 << 64 or not 0 < sequence < 1 << 32:
+        raise ValueError('invalid chat command')
+    if len(message_ids) > 64:
+        raise ValueError('at most 64 message IDs per chat command')
+    body = u32(0x01000380, kind)
+    if rid:
+        body += u64(0x020001e1, rid)
+    if chat_id:
+        body += u64(0x02000381, chat_id)
+    if network_id is not None:
+        body += tlv(0x0d000309, bytes.fromhex(network_id_hex(network_id)))
+    if local_id:
+        body += u32(0x01000384, local_id)
+    for message_id in message_ids:
+        body += u64(0x02000383, message_id)
+    if text is not None:
+        body += utf8z(0x0e000386, text)
+    if status is not None:
+        body += u32(0x01000385, status)
+    if direction is not None:
+        body += u32(0x01000397, direction)
+    if inclusive:
+        body += u32(0x0b00039e, 1)
+    if reason is not None:
+        body += u32(0x010003c2, reason)
+    return u32(CLIENT_OPERATION, CHAT_COMMAND) + tlv(0x1348, u64(0x02000340, request_id)
+        + u32(0x0100034a, sequence) + tlv(0x1352, body))
+
+
+def build_chat_get_nodes(request_id, rids, cursor=0):
+    """Client op 49 (ROL 0x10016A00): at most 50 RIDs, server protocol >= 0x38."""
+    rids = list(rids)
+    if not 1 <= len(rids) <= 50 or not 0 < request_id < 1 << 64:
+        raise ValueError('chat node lookup takes 1–50 RIDs')
+    return u32(CLIENT_OPERATION, CHAT_GET_NODES) + tlv(0x1358, u64(0x02000340, request_id)
+        + u64(0x0200030f, cursor) + b''.join(u64(0x020001e1, rid) for rid in rids))
+
+
+def network_id_hex(value):
+    if isinstance(value, str):
+        value = bytes.fromhex(value)
+    return network_id(value)
+
+
+def chat_node(value):
+    fields = parse_records(value)
+    vip = unique(fields, 0x01000305, required=False)
+    state = unique(fields, 0x010003a0, required=False)
+    name = unique(fields, 0x03000304, required=False)
+    return dict(rid=read_u64(unique(fields, 0x020001e1)),
+                name=decode_text(name) if name else None,
+                vip=str(IPv4Address(vip.u32())) if vip else None,
+                state=state.u32() if state else None,
+                server=decode_optional_text(unique(fields, 0x030001c9, required=False)) or None)
+
+
+def chat_message(value):
+    fields = parse_records(value)
+    ids, authors = _u64s(fields, 0x02000383), _u64s(fields, 0x020001e1)
+    if not 1 <= len(ids) <= 2 or not 1 <= len(authors) <= 2:
+        raise ValueError('invalid chat message identifiers')
+    kind = unique(fields, 0x01000382).u32()
+    flags = unique(fields, 0x01000387, required=False)
+    text = unique(fields, 0x0e000386, required=False)
+    message = dict(chat_id=read_u64(unique(fields, 0x02000381)), message_id=ids[0],
+        kind=CHAT_MESSAGE_KINDS.get(kind, kind), author=authors[0],
+        flags=flags.u32() if flags else 0, text=decode_utf8z(text) if text else None,
+        time_ms=chat_time_ms(ids[0]))
+    if len(ids) > 1:
+        message['related_message_id'] = ids[1]
+    if len(authors) > 1:
+        message['subject'] = authors[1]
+    message['deleted'] = bool(message['flags'] & 1)
+    changed = unique(fields, 0x04000389, required=False)
+    if changed is not None:
+        # Present on edits/deletions: the time of that change.
+        message['changed_ms'] = filetime_ms(changed)
+        message['edited'] = not message['deleted'] and kind == 0
+    if not message['chat_id'] or not message['message_id'] or not message['author']:
+        raise ValueError('chat message requires chat, message and author IDs')
+    return message
+
+
+def private_chat(value):
+    fields = parse_records(value)
+    node = unique(fields, 0x1317, required=False)
+    result = dict(chat_id=read_u64(unique(fields, 0x02000381)),
+                  message_ids=_u64s(fields, 0x02000383)[:3],
+                  peer=chat_node(node.value) if node else None)
+    extra = unique(fields, 0x01000388, required=False)
+    if extra is not None:
+        result['option'] = extra.u32()
+    if not result['chat_id']:
+        raise ValueError('private chat requires a chat ID')
+    return result
+
+
+def chat_reply(data):
+    """Server op 47 (0x412BD0 / 0x4C5310)."""
+    outer = parse_records(unique(parse_records(data), 0x1349).value)
+    result = dict(request_id=read_u64(unique(outer, 0x02000340)),
+                  sequence=unique(outer, 0x0100034a).u32())
+    error = unique(outer, 0x010001d2, required=False)
+    result['error'] = error.u32() if error else 0
+    body = unique(outer, 0x1351, required=False)
+    if body is None:
+        return result
+    fields = parse_records(body.value)
+    kind = unique(fields, 0x01000380).u32()
+    chat = unique(fields, 0x02000381, required=False)
+    result.update(type=kind, chat_id=read_u64(chat) if chat else None,
+        message_ids=_u64s(fields, 0x02000383),
+        messages=[chat_message(r.value) for r in fields if r.tag == 0x1346],
+        nodes=[chat_node(r.value) for r in fields if r.tag == 0x1317])
+    nid = unique(fields, 0x0d000309, required=False)
+    if nid is not None:
+        result['network_id'] = network_id(nid.value)
+    return result
+
+
+def chat_events(data):
+    """Server op 48: 0x134C with five typed lists (0x4C63E0)."""
+    fields = parse_records(unique(parse_records(data), 0x134c).value)
+    events = []
+    for record in fields:
+        if record.tag == 0x1347:
+            events.append(dict(event='private_chat', **private_chat(record.value)))
+        elif record.tag == 0x1346:
+            events.append(dict(event='message', **chat_message(record.value)))
+        elif record.tag == 0x134a:
+            f = parse_records(record.value)
+            status = unique(f, 0x01000385).u32()
+            if status > 3:
+                raise ValueError('invalid chat message status')
+            events.append(dict(event='status', chat_id=read_u64(unique(f, 0x02000381)),
+                message_id=read_u64(unique(f, 0x02000383)), status=CHAT_STATUSES.get(status, status)))
+        elif record.tag == 0x134b:
+            f = parse_records(record.value)
+            events.append(dict(event='typing', chat_id=read_u64(unique(f, 0x02000381)),
+                rid=read_u64(unique(f, 0x020001e1))))
+        elif record.tag == 0x1357:
+            events.append(dict(event='chat_left',
+                chat_id=read_u64(unique(parse_records(record.value), 0x02000381))))
+    return events
+
+
+def chat_nodes(data):
+    fields = parse_records(unique(parse_records(data), 0x1359).value)
+    return dict(request_id=read_u64(unique(fields, 0x02000340)),
+                nodes=[chat_node(r.value) for r in fields if r.tag == 0x1317])
+
+
+class ChatState:
+    """Authenticated chat metadata plus a bounded, de-duplicated message log."""
+    def __init__(self, own_rid, limit=200):
+        self.own_rid, self.limit = own_rid, limit
+        self.chats, self.messages, self.names = {}, {}, {}
+
+    def _network(self, fields):
+        chat = unique(fields, 0x02000381, required=False)
+        if chat is None or not read_u64(chat):
+            return
+        nid = network_id(unique(fields, 0x0d000309).value)
+        name = unique(fields, 0x03000306, required=False)
+        last = _u64s(fields, 0x02000383)
+        chat_id = read_u64(chat)
+        for old in [c for c, v in self.chats.items() if v.get('network_id') == nid and c != chat_id]:
+            self.chats.pop(old)
+        entry = self.chats.setdefault(chat_id, dict(chat_id=chat_id, type='network'))
+        entry.update(network_id=nid)
+        if name is not None:
+            entry['name'] = decode_text(name)
+        if last:
+            entry['last_message_id'] = max(last[0], entry.get('last_message_id', 0))
+
+    def _private(self, value):
+        chat = private_chat(value)
+        entry = self.chats.setdefault(chat['chat_id'], dict(chat_id=chat['chat_id'], type='private'))
+        if chat['peer']:
+            entry.update(peer=chat['peer']['rid'], name=chat['peer']['name'])
+            if chat['peer']['name']:
+                self.names[chat['peer']['rid']] = chat['peer']['name']
+        if chat['message_ids']:
+            entry['last_message_id'] = max(chat['message_ids'][0], entry.get('last_message_id', 0))
+        entry.pop('closed', None)
+        return entry
+
+    def snapshot(self, data):
+        root = unique(parse_records(data), 0x1316, required=False)
+        if root is None:
+            return
+        for record in parse_records(root.value):
+            if record.tag == 0x1315:
+                self._network(parse_records(record.value))
+            elif record.tag == 0x1347:
+                self._private(record.value)
+            elif record.tag == 0x1317:
+                self._name(record.value)
+
+    def _name(self, value):
+        fields = parse_records(value)
+        name = unique(fields, 0x03000304, required=False)
+        if name is not None:
+            self.names[read_u64(unique(fields, 0x020001e1))] = decode_text(name)
+
+    def changes(self, data):
+        root = unique(parse_records(data), 0x131f, required=False)
+        if root is None:
+            return
+        for record in parse_records(root.value):
+            if record.tag in (0x1329, 0x1323):
+                self._network(parse_records(record.value))
+            elif record.tag == 0x132e:
+                nid = network_id(unique(parse_records(record.value), 0x0d000309).value)
+                for chat_id in [c for c, v in self.chats.items() if v.get('network_id') == nid]:
+                    self.chats.pop(chat_id)
+                    self.messages.pop(chat_id, None)
+            elif record.tag == 0x131e and field(parse_records(record.value), 0x03000304) is not None:
+                self._name(record.value)
+
+    def prune(self, network_ids):
+        """Drop network chats whose network is no longer an authenticated membership."""
+        for chat_id in [c for c, v in self.chats.items()
+                        if v['type'] == 'network' and v.get('network_id') not in network_ids]:
+            self.chats.pop(chat_id)
+            self.messages.pop(chat_id, None)
+
+    def add_message(self, message):
+        """Store a message; False for an unchanged duplicate (live/history overlap).
+
+        Edits and deletions reuse the message ID, so a changed copy counts.
+        """
+        log = self.messages.setdefault(message['chat_id'], {})
+        old = log.get(message['message_id'])
+        keys = ('text', 'deleted', 'changed_ms')
+        new = old is None or any(old.get(key) != message.get(key) for key in keys)
+        if old is not None and not new:
+            return False
+        log[message['message_id']] = message
+        if len(log) > self.limit:
+            for old in sorted(log)[:len(log) - self.limit]:
+                del log[old]
+        entry = self.chats.get(message['chat_id'])
+        if entry is not None:
+            entry['last_message_id'] = max(message['message_id'], entry.get('last_message_id', 0))
+        return new
+
+    def apply(self, event):
+        if event['event'] == 'private_chat':
+            self._private_event(event)
+        elif event['event'] == 'message':
+            message = {k: v for k, v in event.items() if k != 'event'}
+            return self.add_message(message)
+        elif event['event'] == 'chat_left':
+            entry = self.chats.get(event['chat_id'])
+            if entry is not None and entry['type'] == 'private':
+                entry['closed'] = True
+        return True
+
+    def _private_event(self, event):
+        entry = self.chats.setdefault(event['chat_id'], dict(chat_id=event['chat_id'], type='private'))
+        if event.get('peer'):
+            entry.update(peer=event['peer']['rid'], name=event['peer']['name'])
+            if event['peer']['name']:
+                self.names[event['peer']['rid']] = event['peer']['name']
+        entry.pop('closed', None)
+
+    def find(self, *, chat_id=None, network=None, rid=None):
+        if chat_id is not None:
+            return self.chats.get(chat_id)
+        for entry in self.chats.values():
+            if (network is not None and entry['type'] == 'network'
+                    and (network == entry.get('name') or network.lower() == entry.get('network_id'))):
+                return entry
+            if rid is not None and entry['type'] == 'private' and entry.get('peer') == rid and not entry.get('closed'):
+                return entry
+        return None
+
+    def history(self, chat_id, count=50):
+        log = self.messages.get(chat_id, {})
+        return [log[key] for key in sorted(log)[-count:]]
+
+
 def mac_for_ip(ip):
     return b'\x02\x1a' + IPv4Address(ip).packed
 

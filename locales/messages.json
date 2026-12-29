@@ -4943,5 +4943,480 @@
     "Fonte de aleatoriedade do sistema indisponível",
     "Системный источник случайных чисел недоступен",
     "Nguồn dữ liệu ngẫu nhiên của hệ thống không khả dụng"
+  ],
+  "Chat": [
+    "Chat",
+    "Чат",
+    "Trò chuyện"
+  ],
+  "Chat ({count})": [
+    "Chat ({count})",
+    "Чат ({count})",
+    "Trò chuyện ({count})"
+  ],
+  "Message": [
+    "Mensagem",
+    "Написать",
+    "Nhắn tin"
+  ],
+  "Network and private chats travel through the coordination server": [
+    "Chats de rede e privados passam pelo servidor de coordenação",
+    "Сетевые и личные чаты передаются через сервер координации",
+    "Trò chuyện mạng và riêng tư đi qua máy chủ điều phối"
+  ],
+  "Connect to chat with your networks and peers.": [
+    "Conecte-se para conversar com suas redes e pares.",
+    "Подключитесь, чтобы общаться с сетями и участниками.",
+    "Hãy kết nối để trò chuyện với mạng và các thành viên."
+  ],
+  "NETWORK CHATS": [
+    "CHATS DE REDE",
+    "СЕТЕВЫЕ ЧАТЫ",
+    "TRÒ CHUYỆN MẠNG"
+  ],
+  "PRIVATE CHATS": [
+    "CHATS PRIVADOS",
+    "ЛИЧНЫЕ ЧАТЫ",
+    "TRÒ CHUYỆN RIÊNG"
+  ],
+  "None yet": [
+    "Nenhum ainda",
+    "Пока нет",
+    "Chưa có"
+  ],
+  "New chat with {name}": [
+    "Novo chat com {name}",
+    "Новый чат с {name}",
+    "Cuộc trò chuyện mới với {name}"
+  ],
+  "Select a chat, or use Message on a peer to start a private chat.": [
+    "Selecione um chat ou use Mensagem em um par para iniciar um chat privado.",
+    "Выберите чат или нажмите «Написать» у участника, чтобы начать личный чат.",
+    "Chọn một cuộc trò chuyện, hoặc dùng Nhắn tin ở một thành viên để bắt đầu trò chuyện riêng."
+  ],
+  "Private chat": [
+    "Chat privado",
+    "Личный чат",
+    "Trò chuyện riêng"
+  ],
+  "Network chat": [
+    "Chat da rede",
+    "Чат сети",
+    "Trò chuyện mạng"
+  ],
+  "Close chat": [
+    "Fechar chat",
+    "Закрыть чат",
+    "Đóng trò chuyện"
+  ],
+  "Load older": [
+    "Carregar anteriores",
+    "Загрузить старые",
+    "Tải tin cũ hơn"
+  ],
+  "No messages yet. Say hello!": [
+    "Nenhuma mensagem ainda. Diga olá!",
+    "Сообщений пока нет. Поздоровайтесь!",
+    "Chưa có tin nhắn. Hãy chào nhau!"
+  ],
+  "{name} is typing…": [
+    "{name} está digitando…",
+    "{name} печатает…",
+    "{name} đang nhập…"
+  ],
+  "This private chat is closed. Sending a message reopens it.": [
+    "Este chat privado está fechado. Enviar uma mensagem o reabre.",
+    "Этот личный чат закрыт. Отправка сообщения снова откроет его.",
+    "Cuộc trò chuyện riêng này đã đóng. Gửi tin nhắn sẽ mở lại."
+  ],
+  "Editing your message": [
+    "Editando sua mensagem",
+    "Редактирование сообщения",
+    "Đang sửa tin nhắn của bạn"
+  ],
+  "Write a message…": [
+    "Escreva uma mensagem…",
+    "Напишите сообщение…",
+    "Viết tin nhắn…"
+  ],
+  "Save": [
+    "Salvar",
+    "Сохранить",
+    "Lưu"
+  ],
+  "Send": [
+    "Enviar",
+    "Отправить",
+    "Gửi"
+  ],
+  "You": [
+    "Você",
+    "Вы",
+    "Bạn"
+  ],
+  "Private chat started": [
+    "Chat privado iniciado",
+    "Личный чат начат",
+    "Đã bắt đầu trò chuyện riêng"
+  ],
+  "{name} left": [
+    "{name} saiu",
+    "{name} вышел(а)",
+    "{name} đã rời đi"
+  ],
+  "{name} joined": [
+    "{name} entrou",
+    "{name} присоединился(ась)",
+    "{name} đã tham gia"
+  ],
+  "Read": [
+    "Lida",
+    "Прочитано",
+    "Đã xem"
+  ],
+  "Delivered": [
+    "Entregue",
+    "Доставлено",
+    "Đã nhận"
+  ],
+  "Edit": [
+    "Editar",
+    "Изменить",
+    "Sửa"
+  ],
+  "Delete": [
+    "Excluir",
+    "Удалить",
+    "Xóa"
+  ],
+  "Message deleted": [
+    "Mensagem excluída",
+    "Сообщение удалено",
+    "Tin nhắn đã bị xóa"
+  ],
+  "edited": [
+    "editada",
+    "изменено",
+    "đã sửa"
+  ],
+  "closed": [
+    "fechado",
+    "закрыт",
+    "đã đóng"
+  ],
+  "network": [
+    "rede",
+    "сеть",
+    "mạng"
+  ],
+  "private": [
+    "privado",
+    "личный",
+    "riêng"
+  ],
+  "Listening for chat events. Press Ctrl+C to stop.": [
+    "Aguardando eventos de chat. Pressione Ctrl+C para parar.",
+    "Ожидание событий чата. Нажмите Ctrl+C для остановки.",
+    "Đang chờ sự kiện trò chuyện. Nhấn Ctrl+C để dừng."
+  ],
+  "{count} older chat events were skipped": [
+    "{count} eventos de chat mais antigos foram ignorados",
+    "Пропущено старых событий чата: {count}",
+    "Đã bỏ qua {count} sự kiện trò chuyện cũ hơn"
+  ],
+  "Stopped listening for chat events": [
+    "Parou de aguardar eventos de chat",
+    "Ожидание событий чата остановлено",
+    "Đã ngừng chờ sự kiện trò chuyện"
+  ],
+  "{chat}: message {id} was read": [
+    "{chat}: a mensagem {id} foi lida",
+    "{chat}: сообщение {id} прочитано",
+    "{chat}: tin nhắn {id} đã được xem"
+  ],
+  "{chat}: message {id} was delivered": [
+    "{chat}: a mensagem {id} foi entregue",
+    "{chat}: сообщение {id} доставлено",
+    "{chat}: tin nhắn {id} đã được nhận"
+  ],
+  "{chat}: {name} is typing…": [
+    "{chat}: {name} está digitando…",
+    "{chat}: {name} печатает…",
+    "{chat}: {name} đang nhập…"
+  ],
+  "Private chat with {name} is open (chat {id})": [
+    "O chat privado com {name} está aberto (chat {id})",
+    "Личный чат с {name} открыт (чат {id})",
+    "Trò chuyện riêng với {name} đang mở (trò chuyện {id})"
+  ],
+  "{chat}: private chat closed": [
+    "{chat}: chat privado fechado",
+    "{chat}: личный чат закрыт",
+    "{chat}: trò chuyện riêng đã đóng"
+  ],
+  "No chats yet. Join a network or message a peer.": [
+    "Nenhum chat ainda. Entre em uma rede ou envie mensagem a um par.",
+    "Чатов пока нет. Вступите в сеть или напишите участнику.",
+    "Chưa có cuộc trò chuyện. Hãy tham gia một mạng hoặc nhắn tin cho một thành viên."
+  ],
+  "No messages.": [
+    "Nenhuma mensagem.",
+    "Сообщений нет.",
+    "Không có tin nhắn."
+  ],
+  "Message sent (#{id})": [
+    "Mensagem enviada (#{id})",
+    "Сообщение отправлено (#{id})",
+    "Đã gửi tin nhắn (#{id})"
+  ],
+  "Radmin VPN network chat and private chat": [
+    "Chat de rede e chat privado do Radmin VPN",
+    "Сетевой и личный чат Radmin VPN",
+    "Trò chuyện mạng và trò chuyện riêng của Radmin VPN"
+  ],
+  "List network and private chats": [
+    "Lista os chats de rede e privados",
+    "Показать сетевые и личные чаты",
+    "Liệt kê các cuộc trò chuyện mạng và riêng"
+  ],
+  "Send a message (opens a private chat when needed)": [
+    "Envia uma mensagem (abre um chat privado quando necessário)",
+    "Отправить сообщение (при необходимости открывает личный чат)",
+    "Gửi tin nhắn (mở trò chuyện riêng khi cần)"
+  ],
+  "Fetch messages from the server": [
+    "Busca mensagens no servidor",
+    "Загрузить сообщения с сервера",
+    "Tải tin nhắn từ máy chủ"
+  ],
+  "Open (or reopen) a private chat with a peer": [
+    "Abre (ou reabre) um chat privado com um par",
+    "Открыть (или снова открыть) личный чат с участником",
+    "Mở (hoặc mở lại) trò chuyện riêng với một thành viên"
+  ],
+  "Send a read receipt (defaults to the latest message)": [
+    "Envia uma confirmação de leitura (por padrão, da mensagem mais recente)",
+    "Отправить отметку о прочтении (по умолчанию для последнего сообщения)",
+    "Gửi xác nhận đã xem (mặc định cho tin nhắn mới nhất)"
+  ],
+  "Send a typing notification": [
+    "Envia um aviso de digitação",
+    "Отправить уведомление о наборе текста",
+    "Gửi thông báo đang nhập"
+  ],
+  "Edit one of your messages": [
+    "Edita uma de suas mensagens",
+    "Изменить одно из своих сообщений",
+    "Sửa một tin nhắn của bạn"
+  ],
+  "Delete your messages": [
+    "Exclui suas mensagens",
+    "Удалить свои сообщения",
+    "Xóa tin nhắn của bạn"
+  ],
+  "Close a private chat": [
+    "Fecha um chat privado",
+    "Закрыть личный чат",
+    "Đóng một trò chuyện riêng"
+  ],
+  "Print incoming chat events until interrupted": [
+    "Mostra eventos de chat recebidos até ser interrompido",
+    "Выводить входящие события чата до прерывания",
+    "In các sự kiện trò chuyện đến cho tới khi bị dừng"
+  ],
+  "Network chat, by joined network name or ID": [
+    "Chat de rede, pelo nome ou ID de uma rede em que você entrou",
+    "Чат сети по имени или ID сети, в которой вы состоите",
+    "Trò chuyện mạng, theo tên hoặc ID của mạng đã tham gia"
+  ],
+  "Private chat with a peer RID": [
+    "Chat privado com o RID de um par",
+    "Личный чат с участником по RID",
+    "Trò chuyện riêng với RID của một thành viên"
+  ],
+  "Chat ID from `openrad chat list`": [
+    "ID do chat em `openrad chat list`",
+    "ID чата из `openrad chat list`",
+    "ID trò chuyện từ `openrad chat list`"
+  ],
+  "Messages older than this message ID": [
+    "Mensagens anteriores a este ID de mensagem",
+    "Сообщения старше этого ID сообщения",
+    "Tin nhắn cũ hơn ID tin nhắn này"
+  ],
+  "Messages newer than this message ID": [
+    "Mensagens posteriores a este ID de mensagem",
+    "Сообщения новее этого ID сообщения",
+    "Tin nhắn mới hơn ID tin nhắn này"
+  ],
+  "Stop after this many seconds (0 waits until interrupted)": [
+    "Para após esta quantidade de segundos (0 espera até ser interrompido)",
+    "Остановиться через указанное число секунд (0 — ждать до прерывания)",
+    "Dừng sau số giây này (0 là chờ tới khi bị dừng)"
+  ],
+  "Chat events": [
+    "Eventos de chat",
+    "События чата",
+    "Sự kiện trò chuyện"
+  ],
+  "sending chat command": [
+    "enviando comando de chat",
+    "отправка команды чата",
+    "đang gửi lệnh trò chuyện"
+  ],
+  "Too many chat commands are waiting. Try again shortly.": [
+    "Há comandos de chat demais aguardando. Tente novamente em instantes.",
+    "Ожидает слишком много команд чата. Повторите попытку чуть позже.",
+    "Có quá nhiều lệnh trò chuyện đang chờ. Hãy thử lại sau ít phút."
+  ],
+  "invalid chat command": [
+    "comando de chat inválido",
+    "недопустимая команда чата",
+    "lệnh trò chuyện không hợp lệ"
+  ],
+  "invalid chat record": [
+    "registro de chat inválido",
+    "недопустимая запись чата",
+    "bản ghi trò chuyện không hợp lệ"
+  ],
+  "At most 64 message IDs per chat command": [
+    "No máximo 64 IDs de mensagem por comando de chat",
+    "Не более 64 ID сообщений в одной команде чата",
+    "Tối đa 64 ID tin nhắn cho mỗi lệnh trò chuyện"
+  ],
+  "Chat text must be 1–4096 UTF-8 bytes without NUL characters": [
+    "O texto do chat deve ter de 1 a 4096 bytes UTF-8, sem caracteres NUL",
+    "Текст чата должен занимать от 1 до 4096 байт UTF-8 без символов NUL",
+    "Nội dung trò chuyện phải dài 1–4096 byte UTF-8 và không chứa ký tự NUL"
+  ],
+  "Unknown chat ID": [
+    "ID de chat desconhecido",
+    "Неизвестный ID чата",
+    "ID trò chuyện không xác định"
+  ],
+  "Network chat unavailable; join the network first": [
+    "Chat da rede indisponível; entre na rede primeiro",
+    "Чат сети недоступен; сначала вступите в сеть",
+    "Trò chuyện mạng không khả dụng; hãy tham gia mạng trước"
+  ],
+  "Invalid peer RID": [
+    "RID de par inválido",
+    "Недопустимый RID участника",
+    "RID thành viên không hợp lệ"
+  ],
+  "Chats loaded": [
+    "Chats carregados",
+    "Чаты загружены",
+    "Đã tải các cuộc trò chuyện"
+  ],
+  "No private chat with this peer; send a message first": [
+    "Não há chat privado com este par; envie uma mensagem primeiro",
+    "Личного чата с этим участником нет; сначала отправьте сообщение",
+    "Chưa có trò chuyện riêng với thành viên này; hãy gửi tin nhắn trước"
+  ],
+  "History count must be 1–200": [
+    "A quantidade do histórico deve ser de 1 a 200",
+    "Количество сообщений истории должно быть от 1 до 200",
+    "Số lượng lịch sử phải từ 1 đến 200"
+  ],
+  "Use before or after, not both": [
+    "Use before ou after, não ambos",
+    "Используйте before или after, но не оба",
+    "Dùng before hoặc after, không dùng cả hai"
+  ],
+  "A read receipt needs a message ID": [
+    "Uma confirmação de leitura precisa de um ID de mensagem",
+    "Для отметки о прочтении нужен ID сообщения",
+    "Xác nhận đã xem cần ID tin nhắn"
+  ],
+  "Read receipt sent": [
+    "Confirmação de leitura enviada",
+    "Отметка о прочтении отправлена",
+    "Đã gửi xác nhận đã xem"
+  ],
+  "Typing notification sent": [
+    "Aviso de digitação enviado",
+    "Уведомление о наборе текста отправлено",
+    "Đã gửi thông báo đang nhập"
+  ],
+  "Message ID required": [
+    "ID de mensagem obrigatório",
+    "Требуется ID сообщения",
+    "Cần ID tin nhắn"
+  ],
+  "Message edited": [
+    "Mensagem editada",
+    "Сообщение изменено",
+    "Đã sửa tin nhắn"
+  ],
+  "Messages deleted": [
+    "Mensagens excluídas",
+    "Сообщения удалены",
+    "Đã xóa tin nhắn"
+  ],
+  "Only private chats can be closed": [
+    "Somente chats privados podem ser fechados",
+    "Закрыть можно только личный чат",
+    "Chỉ có thể đóng trò chuyện riêng"
+  ],
+  "Private chat closed": [
+    "Chat privado fechado",
+    "Личный чат закрыт",
+    "Đã đóng trò chuyện riêng"
+  ],
+  "Chat send queue is full; retry shortly": [
+    "A fila de envio do chat está cheia; tente novamente em instantes",
+    "Очередь отправки чата заполнена; повторите попытку чуть позже",
+    "Hàng đợi gửi trò chuyện đã đầy; hãy thử lại sau ít phút"
+  ],
+  "Too many chat requests are waiting. Try again shortly.": [
+    "Há solicitações de chat demais aguardando. Tente novamente em instantes.",
+    "Ожидает слишком много запросов чата. Повторите попытку чуть позже.",
+    "Có quá nhiều yêu cầu trò chuyện đang chờ. Hãy thử lại sau ít phút."
+  ],
+  "Server did not return a private chat": [
+    "O servidor não retornou um chat privado",
+    "Сервер не вернул личный чат",
+    "Máy chủ không trả về trò chuyện riêng"
+  ],
+  "Private chat opened": [
+    "Chat privado aberto",
+    "Личный чат открыт",
+    "Đã mở trò chuyện riêng"
+  ],
+  "Message sent": [
+    "Mensagem enviada",
+    "Сообщение отправлено",
+    "Đã gửi tin nhắn"
+  ],
+  "History loaded": [
+    "Histórico carregado",
+    "История загружена",
+    "Đã tải lịch sử"
+  ],
+  "Not permitted for this message or chat (server error {code})": [
+    "Não permitido para esta mensagem ou chat (erro do servidor {code})",
+    "Недопустимо для этого сообщения или чата (ошибка сервера {code})",
+    "Không được phép với tin nhắn hoặc trò chuyện này (lỗi máy chủ {code})"
+  ],
+  "Sending too fast: server flood limit (server error {code})": [
+    "Envio rápido demais: limite antiflood do servidor (erro do servidor {code})",
+    "Слишком частая отправка: ограничение сервера (ошибка сервера {code})",
+    "Gửi quá nhanh: giới hạn chống spam của máy chủ (lỗi máy chủ {code})"
+  ],
+  "Chat request refused (server error {code})": [
+    "Solicitação de chat recusada (erro do servidor {code})",
+    "Запрос чата отклонён (ошибка сервера {code})",
+    "Yêu cầu trò chuyện bị từ chối (lỗi máy chủ {code})"
+  ],
+  "Chat send queue timed out": [
+    "A fila de envio do chat expirou",
+    "Истекло время ожидания в очереди отправки чата",
+    "Hàng đợi gửi trò chuyện đã hết thời gian"
+  ],
+  "Chat request timed out": [
+    "A solicitação de chat expirou",
+    "Истекло время ожидания запроса чата",
+    "Yêu cầu trò chuyện đã hết thời gian"
   ]
 }

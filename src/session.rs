@@ -1329,6 +1329,20 @@ impl Session {
         duration: Duration,
         stop: Option<Arc<AtomicBool>>,
     ) -> Result<(Self, Membership, std::net::Ipv4Addr)> {
+        Self::attach_at_port_with_chat(identity, modulus, port, reports, duration, stop)
+            .map(|(session, membership, vip, _)| (session, membership, vip))
+    }
+    /// Attach and also return the chat state from the login snapshot: network
+    /// chat IDs and existing private chats. A chat record the parser does not
+    /// understand never prevents the VPN session from attaching.
+    pub fn attach_at_port_with_chat(
+        identity: &Identity,
+        modulus: &[u8],
+        port: u16,
+        reports: &ReportDirectory,
+        duration: Duration,
+        stop: Option<Arc<AtomicBool>>,
+    ) -> Result<(Self, Membership, std::net::Ipv4Addr, crate::chat::ChatState)> {
         let mut s = Self::authenticate_at_port(
             &identity.server_address,
             port,
@@ -1344,6 +1358,7 @@ impl Session {
             own_rid: identity.rid,
             ..Membership::default()
         };
+        let mut chat = crate::chat::ChatState::new(identity.rid, &identity.node_name);
         for i in 0..8 {
             let data = s.receive()?;
             let operation = op(&data)?;
@@ -1363,8 +1378,9 @@ impl Session {
                 );
             }
             membership.snapshot(&data)?;
+            let _ = chat.snapshot(&data);
             if let Some(vip) = own_vip(&data)? {
-                return Ok((s, membership, vip));
+                return Ok((s, membership, vip, chat));
             }
         }
         bail!("registration budget exhausted")

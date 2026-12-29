@@ -29,8 +29,11 @@ step: `openrad.py` (CLI, UDP server, SDK, integrated tests), `radvpn.py`
   (0700 dir, 0600 files, single active engine), `Tap` (Linux-only,
   pre-existing `CAP_NET_ADMIN`, never sudo). No GUI, no forum code.
 - `tests/test_incoming.py` — engine/transport unit tests with synthetic
-  identities and loopback TCP (no live service). Only test file; keep it
-  that way unless a new module ships.
+  identities and loopback TCP (no live service). `tests/test_membership.py`
+  covers presence; `tests/test_chat.py` covers the chat wire format and
+  engine flow (op 47/48/49).
+- `docs/CHAT.md` — Radmin chat protocol reference (control-session ops
+  47–49, snowflake IDs, flood limit). Keep it in step with chat changes.
 - `fixtures/` — `reference.json`, `network-verifier.json`: synthetic vectors
   for `self-test`. Never real credentials.
 - `tools/` — `benchmark.py` (offline load harness, stubs only the

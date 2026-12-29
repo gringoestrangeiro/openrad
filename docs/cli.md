@@ -70,6 +70,16 @@ quotes. Administration commands use a member RID, not an IP address.
 | `server [show]` | Show the server this profile uses and whether it has a saved identity there. |
 | `server set --host IPV4 [--port PORT] [--modulus FILE]` | Use a self-hosted, protocol-compatible server. |
 | `server reset` | Go back to the official server and its saved identity. |
+| `chat list` | List network chats and private chats. |
+| `chat send TARGET TEXT...` | Send a message; `--rid` opens a private chat when needed. |
+| `chat history TARGET [--count N] [--before ID\|--after ID]` | Fetch messages from the server. |
+| `chat open RID` | Open or reopen a private chat with a peer. |
+| `chat read TARGET [--message ID]` | Send a read receipt (default: the latest message). |
+| `chat typing TARGET` | Send a typing notification. |
+| `chat edit TARGET MESSAGE_ID TEXT...` | Edit one of your messages. |
+| `chat delete TARGET MESSAGE_ID...` | Delete your messages. |
+| `chat close TARGET` | Close a private chat. |
+| `chat listen [--duration SECONDS]` | Print incoming chat events (JSON lines with `--json`). |
 
 Aliases: `provision` for `init`, `public-networks` for `search`,
 `create-network` for `create`, and `delete-network` for `delete`.
@@ -259,6 +269,38 @@ Use `--json` for scripts, for example `openrad --json status`. This includes a f
 
 `init --host IPV4_ADDRESS --modulus FILE` remains available for controlled deployments with a different registration endpoint and raw public RSA modulus. An imported identity can also use `--modulus FILE`. The modulus is saved with the profile so later `start` commands use the same key.
 
+## Chat
+
+Radmin VPN network chats (one per joined public or private network) and private
+1:1 chats travel through the authenticated session with the coordination
+server, not through peer channels, so they work without a TAP interface
+(`start --no-tap`) and with peers that are offline from the VPN. `TARGET` is
+exactly one of `--network NAME|ID` (a joined network), `--rid RID` (a private
+chat with that peer) or `--chat ID` (from `chat list`).
+
+```sh
+./target/release/openrad chat list
+./target/release/openrad chat send --network 'Friends LAN' hello everyone
+./target/release/openrad chat history --network 'Friends LAN' --count 20
+./target/release/openrad chat send --rid 123456789 hi
+./target/release/openrad chat edit --rid 123456789 MESSAGE_ID 'hi again'
+./target/release/openrad chat delete --rid 123456789 MESSAGE_ID
+./target/release/openrad chat listen
+```
+
+History lines end with `#MESSAGE_ID` for `edit`, `delete` and `read`. Network
+chats need no separate join; private chats are opened by the first `send` (or
+`open`) and reopened by the next message after `close`. The server refuses a
+second message within about two seconds, so the service paces sends and edits
+2 s apart and retries a flood refusal automatically; deleting another member's
+message is refused (`server error 20`). Incoming private messages are marked
+delivered automatically; `read` (and the desktop, while a chat is open) sends
+the read receipt. Message text is shown by `history`/`listen` and the desktop
+but never written to diagnostics. `listen` long-polls the service's bounded
+event log (256 events); an interrupted listener reports skipped events instead
+of replaying them. The wire format is documented in
+[`clients/python/docs/CHAT.md`](../clients/python/docs/CHAT.md).
+
 ## Custom server
 
 A self-hosted server that speaks the OpenRad protocol can replace the official one. It needs the server's IPv4 address, its control port and its raw public RSA modulus file (for example the `modulus.bin` that this repository's [`openrad-server`](../server/README.md) writes next to its database):
@@ -302,3 +344,5 @@ so scripts must check the process exit status too.
 | Configured recipient does not receive broadcasts | Confirm it is connected, authorized, and permitted by the traffic policy; frames are not held for later delivery. |
 | Other peers' ARP resolution fails in restricted mode | Restore all recipients or account for directing ARP broadcasts to the selected peer. |
 | New CLI command is rejected by the running service | Stop the older service and start the CLI/desktop binaries from the same new build. |
+| `Network chat unavailable` | Join the network first, or use the ID from `chat list`. |
+| `Sending too fast` | The server flood limit refused five paced attempts; wait a few seconds. |

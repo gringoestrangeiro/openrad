@@ -154,6 +154,20 @@ ARP replies do not require matching VPN IP/MAC addresses; other source validatio
 and membership restrictions still apply. The outgoing broadcast preference also
 controls these announcements.
 
+## Chat
+
+The **Chat** page lists the chat of every joined network and your private
+chats, with an unread count beside each and in the sidebar. Select a chat to
+load its recent history; **Load older** fetches earlier pages. Messages show
+the author, local send time, *edited* and *Message deleted* markers, and
+Delivered/Read receipts for your own private messages. Your own messages offer
+**Edit** and **Delete**. **Message** on a peer row starts a private chat; the
+first message opens it. Opening a private chat sends a read receipt for the
+newest message, and typing sends a typing notification at most every four
+seconds. Chat uses the shared service, so it also works in a `--no-tap`
+session, and the CLI's `openrad chat` commands see the same chats. Requests and
+event polling run in the backend; the page keeps at most 300 messages per chat.
+
 ## Diagnosing connection drops
 
 The desktop automatically records connection diagnostics in the profile's

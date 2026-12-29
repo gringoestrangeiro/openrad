@@ -24,6 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "chat_ui.rs"]
+mod chat_ui;
+
 thread_local! {
     static LIGHT_PALETTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -135,6 +138,7 @@ enum Page {
     Networks,
     Discover,
     AutoJoin,
+    Chat,
     Settings,
 }
 
@@ -868,6 +872,7 @@ pub struct App {
     join_new_private: bool,
     join_run: JoinRun,
     next_join_id: u64,
+    chat: chat_ui::ChatPanel,
 }
 impl App {
     pub fn new(
@@ -994,6 +999,7 @@ impl App {
             join_new_private: true,
             join_run: JoinRun::default(),
             next_join_id: 0,
+            chat: chat_ui::ChatPanel::default(),
         }
     }
     fn windows_platform(&self) -> bool {
@@ -1056,6 +1062,7 @@ impl App {
                 }
                 Notice::Identity { rid, name } => {
                     if self.identity.as_ref().is_some_and(|(old, _)| *old != rid) {
+                        self.chat = chat_ui::ChatPanel::default();
                         self.interrupt_join();
                         self.join_passwords.clear();
                         self.snapshot.replace(Snapshot::default());
@@ -1309,6 +1316,14 @@ impl App {
                         self.join_run.results.insert(name, (message, error));
                     }
                 }
+                // Chat arrives through its own notices, never engine updates.
+                Notice::Engine(Update::ChatResult { .. } | Update::ChatEvent(_)) => {}
+                Notice::Chat(notice) => {
+                    let viewing = self.page == Page::Chat;
+                    if let Some(error) = self.chat.handle(notice, viewing) {
+                        self.toast = Some((error, true, Instant::now()));
+                    }
+                }
                 Notice::Stopped => self.stopped = true,
                 Notice::CloseBlocked(message) => {
                     self.closing = false;
@@ -1319,6 +1334,8 @@ impl App {
                 }
             }
         }
+        self.chat
+            .sync(self.phase == Phase::Connected, &self.snapshot.networks);
         for ping in self.pings.values_mut() {
             if let PingState::Pending { started, .. } = ping {
                 let remaining = runtime::PING_TIMEOUT.saturating_sub(started.elapsed());
@@ -1722,6 +1739,10 @@ impl App {
     }
     fn sidebar(&mut self, ui: &mut egui::Ui) -> egui::scroll_area::ScrollAreaOutput<()> {
         let language = self.language();
+        let chat_label = match self.chat.unread_total() {
+            0 => language.text("Chat").to_owned(),
+            count => language.format("Chat ({count})", &[("count", &count.to_string())]),
+        };
         let max_width = (ui.available_width() * 0.4).clamp(166., 420.);
         egui::Panel::left("navigation")
             .resizable(true)
@@ -1781,6 +1802,7 @@ impl App {
                                     NavIcon::AutoJoin,
                                     language.text("Auto join"),
                                 ),
+                                (Page::Chat, NavIcon::Chat, chat_label.as_str()),
                                 (Page::Settings, NavIcon::Settings, language.text("Settings")),
                             ] {
                                 if nav_item(ui, icon, label, self.page == page)
@@ -2631,6 +2653,19 @@ impl App {
                                 id,
                                 command: Box::new(Command::Ping { peer: rid }),
                             }));
+                        }
+                        if ui
+                            .add_enabled(
+                                self.phase == Phase::Connected,
+                                egui::Button::new(
+                                    RichText::new(language.text("Message")).size(12.),
+                                )
+                                .small(),
+                            )
+                            .clicked()
+                        {
+                            self.chat.start_private(rid, &peer.peer.name);
+                            self.page = Page::Chat;
                         }
                         match self.pings.get(&rid) {
                             Some(PingState::Pending { .. }) => {
@@ -3799,6 +3834,17 @@ impl App {
         }
     }
     /// Parse the custom server fields; an empty port means the default port.
+    fn chat_page(&mut self, ui: &mut egui::Ui) {
+        let language = self.language();
+        page_title(
+            ui,
+            language.text("Chat"),
+            language.text("Network and private chats travel through the coordination server"),
+        );
+        let peers = &self.snapshot.peers;
+        let names = |rid: u64| peers.get(&rid).map(|peer| peer.peer.name.clone());
+        self.chat.show(ui, &self.backend, language, &names);
+    }
     fn server_choice(&self) -> Result<ServerChoice, &'static str> {
         let host = self
             .server_host
@@ -4198,7 +4244,7 @@ impl App {
             )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt(match self.page { Page::Networks => 0, Page::Discover => 1, Page::Settings => 2, Page::AutoJoin => 3 })
+                    .id_salt(match self.page { Page::Networks => 0, Page::Discover => 1, Page::Settings => 2, Page::AutoJoin => 3, Page::Chat => 4 })
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -4213,6 +4259,7 @@ impl App {
                             Page::Networks => self.networks(ui),
                             Page::Discover => self.discover(ui),
                             Page::AutoJoin => self.auto_join(ui),
+                            Page::Chat => self.chat_page(ui),
                             Page::Settings => self.settings(ui),
                         }
                         ui.add_space(20.);
@@ -4502,6 +4549,7 @@ enum NavIcon {
     Networks,
     Discover,
     AutoJoin,
+    Chat,
     Settings,
 }
 /// A sidebar destination: a painted icon and label on a full-width row.
@@ -4560,6 +4608,20 @@ fn nav_item(ui: &mut egui::Ui, icon: NavIcon, label: &str, selected: bool) -> eg
                     at(-1.5, 7.),
                     at(4.5, -1.),
                     at(0.5, -1.),
+                ],
+                stroke,
+            ));
+        }
+        NavIcon::Chat => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    at(-6.5, -5.),
+                    at(6.5, -5.),
+                    at(6.5, 3.),
+                    at(-1., 3.),
+                    at(-4.5, 6.5),
+                    at(-4.5, 3.),
+                    at(-6.5, 3.),
                 ],
                 stroke,
             ));
@@ -7046,6 +7108,43 @@ mod tests {
     }
 
     #[test]
+    fn message_button_opens_a_private_chat_draft_and_send_requests_it_through_the_backend() {
+        let mut fixture = Fixture::new();
+        let app = fixture.app();
+        let (backend, actions) = Backend::recording_fixture();
+        app.backend = backend;
+        app.settings.language = LanguagePreference::English;
+        app.phase = Phase::Connected;
+        app.snapshot.networks.push(openrad::protocol::Network {
+            name: "Friends".into(),
+            network_id: "a".into(),
+        });
+        app.snapshot
+            .peers
+            .insert(2, cached_peer(2, "Synthetic friend", &["a"]));
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        ctx.enable_accesskit();
+        app.consume(&ctx);
+        click_button(&ctx, app, "Message");
+        assert!(app.page == Page::Chat);
+        let output = tall_frame(&ctx, app, vec![]);
+        assert!(labels(&output)
+            .iter()
+            .any(|label| label == "New chat with Synthetic friend"));
+        let requests: Vec<_> = actions
+            .try_iter()
+            .filter_map(|action| match action {
+                Action::Chat(request) => Some(request),
+                _ => None,
+            })
+            .collect();
+        assert!(requests
+            .iter()
+            .any(|request| matches!(request, openrad::chat::ChatRequest::List)));
+    }
+
+    #[test]
     fn peer_rtt_button_and_retained_failure_are_translated_in_every_language() {
         for preference in [
             LanguagePreference::English,
@@ -7526,6 +7625,155 @@ mod tests {
             tall_frame(&ctx, app, vec![]);
             let text = labels(&tall_frame(&ctx, app, vec![]));
             assert!(text.contains(&language.text("Enter a peer's VPN IPv4 address").to_owned()));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "renders synthetic chat screenshots with a Vulkan CPU driver"]
+    fn capture_chat_without_profiles_credentials_or_a_display() {
+        use crate::backend::ChatNotice;
+        use openrad::chat::{time_ms, ChatRequest, ChatTarget, CHAT_EPOCH_MS};
+        use serde_json::json;
+        let mut fixture = Fixture::new();
+        let app = fixture.app();
+        app.phase = Phase::Connected;
+        app.identity = Some((1, "my-openrad-device".into()));
+        app.snapshot.vip = Some(Ipv4Addr::new(26, 0, 0, 1));
+        app.snapshot.interface_ready = true;
+        for (id, name) in [("a", "Friends LAN"), ("b", "Weekend games")] {
+            app.snapshot.networks.push(openrad::protocol::Network {
+                name: name.into(),
+                network_id: id.into(),
+            });
+        }
+        app.snapshot.peers.insert(2, cached_peer(2, "Alex", &["a"]));
+        app.snapshot.peers.insert(3, cached_peer(3, "Maya", &["a"]));
+        let networks = app.snapshot.networks.clone();
+        app.chat.sync(true, &networks);
+        // Synthetic snowflakes a few minutes before the capture.
+        let base = (openrad::chat::unix_now_ms() - CHAT_EPOCH_MS - 600_000) << 22;
+        let id = |minute: u64| base + ((minute * 60_000) << 22);
+        let (lan, games, alex) = (900u64 << 22, 901u64 << 22, 902u64 << 22);
+        app.chat.handle(
+            ChatNotice::Reply {
+                request: ChatRequest::List,
+                ok: true,
+                message: "Chats loaded".into(),
+                data: json!({"rid": 1, "chats": [
+                    {"chat_id": lan, "type": "network", "name": "Friends LAN", "network_id": "a", "last_message_id": id(6)},
+                    {"chat_id": games, "type": "network", "name": "Weekend games", "network_id": "b", "last_message_id": id(1)},
+                    {"chat_id": alex, "type": "private", "name": "Alex", "peer": 2, "last_message_id": id(4)},
+                ]}),
+            },
+            false,
+        );
+        let message = |chat: u64, minute: u64, author: u64, name: &str, text: Option<&str>| {
+            json!({"chat_id": chat, "message_id": id(minute), "kind": if text.is_some() { 0 } else { 138 },
+                "author": author, "author_name": name, "text": text, "time_ms": time_ms(id(minute)),
+                "deleted": false, "edited": false})
+        };
+        let mut history = vec![
+            message(lan, 0, 3, "Maya", None),
+            message(
+                lan,
+                1,
+                2,
+                "Alex",
+                Some("Anyone up for a LAN match tonight?"),
+            ),
+            message(
+                lan,
+                2,
+                1,
+                "my-openrad-device",
+                Some("Count me in. Server starts at 21:00."),
+            ),
+            message(lan, 3, 3, "Maya", Some("Same here, bringing snacks")),
+            message(
+                lan,
+                5,
+                1,
+                "my-openrad-device",
+                Some("Lobby password is on the usual sheet"),
+            ),
+        ];
+        history[3]["edited"] = json!(true);
+        let mut deleted = message(lan, 4, 2, "Alex", None);
+        deleted["kind"] = json!(0);
+        deleted["deleted"] = json!(true);
+        history.push(deleted);
+        app.chat.handle(
+            ChatNotice::Reply {
+                request: ChatRequest::History {
+                    target: ChatTarget::Chat(lan),
+                    count: 50,
+                    before: None,
+                    after: None,
+                },
+                ok: true,
+                message: "History loaded".into(),
+                data: json!({"chat_id": lan, "messages": history}),
+            },
+            false,
+        );
+        let mut typing = json!({"event": "typing", "chat_id": lan, "rid": 2, "author_name": "Alex", "own": false});
+        let mut unread = message(alex, 4, 2, "Alex", Some("Did you get the mod pack?"));
+        unread["event"] = json!("message");
+        let mut games_message = message(games, 1, 3, "Maya", Some("Saturday?"));
+        games_message["event"] = json!("message");
+        let receipt = json!({"event": "status", "chat_id": lan, "message_id": id(2), "status": 3});
+        app.chat.handle(
+            ChatNotice::Events(vec![unread, games_message, receipt, typing.take()]),
+            false,
+        );
+        app.chat.select(lan);
+        app.page = Page::Chat;
+        let directory = std::env::var_os("OPENRAD_SCREENSHOT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../reports/chat"));
+        std::fs::create_dir_all(&directory).unwrap();
+        for (filename, language, width, height) in [
+            ("chat-en", LanguagePreference::English, 1152, 760),
+            ("chat-pt", LanguagePreference::Portuguese, 1152, 760),
+            ("chat-ru-narrow", LanguagePreference::Russian, 768, 900),
+            ("chat-vi", LanguagePreference::Vietnamese, 1152, 760),
+            ("chat-peer-message", LanguagePreference::English, 1152, 760),
+        ] {
+            app.settings.language = language;
+            app.page = if filename == "chat-peer-message" {
+                Page::Networks
+            } else {
+                Page::Chat
+            };
+            let ctx = egui::Context::default();
+            configure(&ctx);
+            apply_theme(&ctx, app.settings.theme);
+            let mut textures = egui::TexturesDelta::default();
+            let mut final_output = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            Vec2::new(width as f32, height as f32),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.show(ui),
+                );
+                textures.append(std::mem::take(&mut output.textures_delta));
+                final_output = Some(output);
+            }
+            let mut output = final_output.unwrap();
+            output.textures_delta = textures;
+            let pixels =
+                crate::graphics::software_test::render_offscreen(&ctx, output, width, height);
+            let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+            for pixel in pixels.as_chunks::<4>().0 {
+                ppm.extend(&pixel[..3]);
+            }
+            std::fs::write(directory.join(format!("{filename}.ppm")), ppm).unwrap();
         }
     }
 

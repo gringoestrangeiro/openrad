@@ -208,6 +208,29 @@ com quatro negociações. O I/O Linux usa `poll()`, aceitando descritores acima
 de 1023 sem root. Um limite baixo de arquivos abertos pode ser aumentado até
 o hard limit do usuário, por exemplo com `ulimit -n 4096`.
 
+## Chat
+
+O chat de rede (redes públicas e privadas) e o chat privado 1:1 usam o
+protocolo de chat oficial do Radmin VPN pelo servidor de coordenação, então
+interoperam com usuários do Radmin VPN. As mensagens são retransmitidas pelo
+servidor; nenhuma conexão entre peers é necessária.
+
+```sh
+python3 openrad.py chat list                                   # chats de rede e privados
+python3 openrad.py chat send --network "Minha rede" olá a todos # chat da rede
+python3 openrad.py chat send --rid 123456789 oi                # chat privado (aberto sob demanda)
+python3 openrad.py chat history --network "Minha rede" --count 20
+python3 openrad.py chat listen                                 # eventos recebidos em linhas JSON
+python3 openrad.py chat read --rid 123456789                   # confirmação de leitura
+```
+
+`edit`, `delete`, `typing`, `close` e `open` também estão disponíveis. Em
+asyncio, use `await client.chat_send('oi', network='Minha rede')`,
+`chat_history`, `chat_list` e `async for event in client.chat_events()`. O
+serviço impõe um limite de cerca de uma mensagem a cada 1–2 s; o cliente
+espaça os envios em 2 s e repete automaticamente. Detalhes do protocolo em
+[docs/CHAT.md](docs/CHAT.md).
+
 ## Usar UDP de aplicação sem TUN
 
 Você pode testar com dois clientes seus na mesma rede. No cliente B:
@@ -297,6 +320,7 @@ Inteiros usam ordem de rede, big-endian. A descrição em Python é
 | `0x40` | RX_ETHERNET | Quadro Ethernet recebido |
 | `0x41` | RX_IPV4 | Pacote IPv4 recebido |
 | `0x42` | RX_UDP | IPv4 de origem, IPv4 de destino, porta de origem (`u16`), porta de destino (`u16`), dados |
+| `0x43` | RX_CHAT | Evento de chat em JSON (assine com `"chat"`); veja [docs/CHAT.md](docs/CHAT.md) |
 
 As respostas usam `opcode | 0x80`, o mesmo ID da requisição e JSON com `ok`.
 Eventos RX incluem o RID autenticado no cabeçalho e uma sequência de evento;

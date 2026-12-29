@@ -1,4 +1,5 @@
 //! Reusable protocol, session, peer, tunnel and long-lived application engine.
+pub mod chat;
 pub mod client;
 mod config;
 pub mod crypto;

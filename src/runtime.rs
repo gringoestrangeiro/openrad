@@ -1,6 +1,7 @@
 //! Long-lived application engine. UI adapters send commands and consume snapshots;
 //! control I/O, peer handshakes and Ethernet forwarding never run on the UI thread.
 use crate::{
+    chat::{ChatOutput, ChatRequest, ChatService, ChatState},
     diagnostics::Diagnostics,
     incoming::{acceptor_relay, Hub, IncomingRecord, Policy, Setup},
     network::{NetworkOperation, NetworkRequest},
@@ -51,6 +52,9 @@ pub enum Command {
     Ping {
         peer: u64,
     },
+    /// Chat runs on the control session beside, not inside, the single
+    /// correlated network-operation slot.
+    Chat(ChatRequest),
     /// Correlate a CLI request with its eventual service acknowledgement.
     Tagged {
         id: u64,
@@ -273,6 +277,15 @@ pub enum Update {
         error: bool,
         catalog: Option<(Vec<PublicNetwork>, u64)>,
     },
+    /// The result of a tagged chat command.
+    ChatResult {
+        id: u64,
+        ok: bool,
+        message: String,
+        data: serde_json::Value,
+    },
+    /// An incoming chat event (message, receipt, typing, chat opened/left).
+    ChatEvent(serde_json::Value),
 }
 /// Persisted outgoing broadcast selection. RIDs survive roster/name changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -609,6 +622,13 @@ impl JoinPacer {
         self.next_start.saturating_duration_since(now)
     }
 }
+/// Chat commands queued for the control worker, tagged with the requester.
+type ChatJob = (Option<u64>, ChatRequest);
+const CHAT_QUEUE: usize = 32;
+struct ChatSetup {
+    requests: Receiver<ChatJob>,
+    state: ChatState,
+}
 struct ControlConfig {
     diagnostics: Diagnostics,
     heartbeat_interval: Duration,
@@ -616,6 +636,7 @@ struct ControlConfig {
     wake: Option<Arc<Wake>>,
     receive_timeout: Duration,
     relay_guard: Arc<acceptor_relay::Guard>,
+    chat: Option<ChatSetup>,
 }
 impl Default for ControlConfig {
     fn default() -> Self {
@@ -626,7 +647,24 @@ impl Default for ControlConfig {
             wake: None,
             receive_timeout: CONTROL_RECEIVE_TIMEOUT,
             relay_guard: Arc::new(acceptor_relay::Guard::new()),
+            chat: None,
         }
+    }
+}
+fn chat_update(output: ChatOutput) -> Update {
+    match output {
+        ChatOutput::Result {
+            id,
+            ok,
+            message,
+            data,
+        } => Update::ChatResult {
+            id,
+            ok,
+            message,
+            data,
+        },
+        ChatOutput::Event(event) => Update::ChatEvent(event),
     }
 }
 fn forward_command(sender: &SyncSender<Command>, command: Command) -> Result<Option<Update>> {
@@ -657,6 +695,12 @@ fn control_loop(
     config: ControlConfig,
 ) {
     let diagnostics = config.diagnostics;
+    let mut chat = config.chat.map(|setup| {
+        (
+            setup.requests,
+            ChatService::new(setup.state, Instant::now()),
+        )
+    });
     let mut received = 0u64;
     let mut last_operation = None;
     let mut last_receive = Instant::now();
@@ -841,6 +885,19 @@ fn control_loop(
                     }
                 }
             }
+            // Chat never waits for, or occupies, the network-operation slot.
+            if let Some((requests, service)) = chat.as_mut() {
+                for (client, request) in requests.try_iter().take(8) {
+                    service.request(client, request, Instant::now());
+                }
+                service.tick(Instant::now());
+                for packet in service.take_packets() {
+                    session.send(&packet).context("sending chat command")?;
+                }
+                while let Some(output) = service.next_output() {
+                    outbox.push(Message::Update(chat_update(output)));
+                }
+            }
             if let Some(index) = pending.iter().position(|p| Instant::now() >= p.until) {
                 let expired = pending.remove(index);
                 diagnostics.event("control_operation_timeout", json!({
@@ -890,6 +947,25 @@ fn control_loop(
             received += 1;
             last_receive = Instant::now();
             last_operation = Some(operation);
+            if let Some((_, service)) = chat.as_mut() {
+                // Chat records are optional for the VPN: a record this parser
+                // rejects is logged (without text) and the session continues.
+                let parsed = match operation {
+                    crate::chat::CHAT_REPLY
+                    | crate::chat::CHAT_EVENTS
+                    | crate::chat::CHAT_NODES => service.receive(operation, &data, Instant::now()),
+                    38 => service.state.snapshot(&data),
+                    41 | 42 => service.state.changes(&data),
+                    37 => service.state.operation_reply(&data),
+                    _ => Ok(()),
+                };
+                if let Err(error) = parsed {
+                    diagnostics.event("chat_record_rejected", json!({"operation": operation, "record_bytes": data.len(), "error": format!("{error:#}")}));
+                }
+                if matches!(operation, 47..=49) {
+                    continue;
+                }
+            }
             match operation {
                 17 => heartbeat_replies = true,
                 38 => {
@@ -1037,6 +1113,13 @@ fn control_loop(
                 }
                 if auth_target.is_some() {
                     break;
+                }
+            }
+            if matches!(operation, 37 | 38 | 41 | 42) {
+                if let Some((_, service)) = chat.as_mut() {
+                    service
+                        .state
+                        .prune(|network| membership.networks.contains_key(network));
                 }
             }
         }
@@ -1859,7 +1942,7 @@ pub fn run(
     let diagnostics = options.diagnostics.new_session();
     diagnostics.event("session_start", json!({"server": identity.server_address}));
     let port = options.control_port.unwrap_or_else(crate::control_port);
-    let attached = Session::attach_at_port(
+    let attached = Session::attach_at_port_with_chat(
         &identity,
         &modulus,
         port,
@@ -1867,7 +1950,7 @@ pub fn run(
         Duration::from_secs(45),
         Some(stop.clone()),
     );
-    let (mut session, mut membership, vip) = match attached {
+    let (mut session, mut membership, vip, chat_state) = match attached {
         Ok(attached) => attached,
         Err(error) => {
             diagnostics.event(
@@ -1892,6 +1975,7 @@ pub fn run(
     let traffic = Arc::new(TrafficCounters::default());
     let forwarder = Forwarder::spawn(vip, traffic.clone(), diagnostics.clone())?;
     let (control_tx, control_rx) = mpsc::sync_channel(8);
+    let (chat_tx, chat_rx) = mpsc::sync_channel::<ChatJob>(CHAT_QUEUE);
     let (wire_tx, wire_rx) = mpsc::sync_channel(ADVERTISEMENT_QUEUE);
     let mut incoming = Hub::new(
         session.stream.socket.local_addr()?.ip(),
@@ -1912,6 +1996,10 @@ pub fn run(
             ControlConfig {
                 diagnostics: control_log,
                 wake: Some(control_wake),
+                chat: Some(ChatSetup {
+                    requests: chat_rx,
+                    state: chat_state,
+                }),
                 ..Default::default()
             },
         )
@@ -1983,6 +2071,23 @@ pub fn run(
                                 error: Some(QUEUED_COMMAND_TIMEOUT.into()),
                             });
                         }
+                        (None, Err(mpsc::TryRecvError::Empty))
+                    } else {
+                        (Some(id), Ok(*command))
+                    }
+                }
+                Ok(Command::Timed {
+                    id,
+                    command,
+                    deadline,
+                }) if matches!(&*command, Command::Chat(_)) => {
+                    if !deadline.begin_send() {
+                        report(Update::ChatResult {
+                            id,
+                            ok: false,
+                            message: QUEUED_COMMAND_TIMEOUT.into(),
+                            data: serde_json::Value::Null,
+                        });
                         (None, Err(mpsc::TryRecvError::Empty))
                     } else {
                         (Some(id), Ok(*command))
@@ -2074,6 +2179,21 @@ pub fn run(
                         error: false,
                     });
                 }
+                Ok(Command::Chat(request)) => match chat_tx.try_send((client_id, request)) {
+                    Ok(()) => {}
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        if let Some(id) = client_id {
+                            report(Update::ChatResult {
+                                id,
+                                ok: false,
+                                message: "Too many chat commands are waiting. Try again shortly."
+                                    .into(),
+                                data: serde_json::Value::Null,
+                            });
+                        }
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => bail!("Control worker unavailable"),
+                },
                 Ok(c) => {
                     let c = match client_id {
                         Some(id) => Command::Tagged {
@@ -2837,6 +2957,7 @@ mod control_tests {
         stop: Arc<AtomicBool>,
         join: Option<JoinHandle<()>>,
         _wire: SyncSender<Vec<u8>>,
+        chat: SyncSender<ChatJob>,
     }
     impl Harness {
         fn new(block_events: bool) -> Self {
@@ -2868,6 +2989,7 @@ mod control_tests {
             let remote = make_session(remote, None);
             let (commands, command_rx) = mpsc::sync_channel(8);
             let (wire, wire_rx) = mpsc::sync_channel(8);
+            let (chat, chat_rx) = mpsc::sync_channel(8);
             let (event_tx, events) = mpsc::sync_channel(if block_events { 1 } else { 8 });
             if block_events {
                 event_tx
@@ -2890,6 +3012,11 @@ mod control_tests {
                         diagnostics,
                         heartbeat_interval: Duration::from_millis(25),
                         operation_timeout,
+                        wake: None,
+                        chat: Some(ChatSetup {
+                            requests: chat_rx,
+                            state: ChatState::new(1, "synthetic-own"),
+                        }),
                         ..ControlConfig::default()
                     },
                 )
@@ -2901,6 +3028,7 @@ mod control_tests {
                 stop,
                 join: Some(join),
                 _wire: wire,
+                chat,
             }
         }
         fn receive_operation(&mut self, expected: u32) -> Vec<u8> {
@@ -3377,6 +3505,93 @@ mod control_tests {
             _ => panic!("late search reply disrupted the attachment"),
         }
         h.receive_operation(4);
+    }
+
+    #[test]
+    fn chat_bypasses_a_pending_network_operation_and_publishes_events() {
+        use crate::chat::{ChatRequest, ChatTarget};
+        let mut h = Harness::with_timeout(false, Diagnostics::default(), Duration::from_secs(5));
+        let network = tlv(
+            0x1315,
+            &[
+                tlv(0x0d000309, &[0xab; 16]),
+                textv(0x03000306, "Synthetic").unwrap(),
+                u64v(0x02000381, 77 << 22),
+            ]
+            .concat(),
+        );
+        let author = tlv(
+            0x1317,
+            &[
+                u64v(0x020001e1, 2),
+                u32v(0x01000305, 0x1a00_0002),
+                textv(0x03000304, "Synthetic author").unwrap(),
+            ]
+            .concat(),
+        );
+        h.remote
+            .send(
+                &[
+                    u32v(SERVER_OP, 38),
+                    tlv(0x1316, &[network, author].concat()),
+                ]
+                .concat(),
+            )
+            .unwrap();
+        assert!(matches!(
+            h.events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Message::Membership(_)
+        ));
+        // An unanswered search occupies the correlated network-operation slot.
+        h.commands
+            .send(Command::Tagged {
+                id: 9,
+                command: Box::new(Command::Search {
+                    query: "pending".into(),
+                    cursor: 0,
+                }),
+            })
+            .unwrap();
+        h.receive_operation(43);
+        h.chat
+            .send((
+                Some(5),
+                ChatRequest::Typing {
+                    target: ChatTarget::Network("Synthetic".into()),
+                },
+            ))
+            .unwrap();
+        h.receive_operation(48);
+        let message = tlv(
+            0x1346,
+            &[
+                u64v(0x02000381, 77 << 22),
+                u32v(0x01000382, 0),
+                u64v(0x02000383, 78 << 22),
+                u64v(0x020001e1, 2),
+                tlv(0x0e000386, b"synthetic\0"),
+            ]
+            .concat(),
+        );
+        h.remote
+            .send(&[u32v(SERVER_OP, 48), tlv(0x134c, &message)].concat())
+            .unwrap();
+        let (mut result, mut event) = (false, false);
+        while !(result && event) {
+            match h.events.recv_timeout(Duration::from_secs(3)).unwrap() {
+                Message::Update(Update::ChatResult {
+                    id: 5, ok: true, ..
+                }) => result = true,
+                Message::Update(Update::ChatEvent(value)) => {
+                    assert_eq!(value["text"], "synthetic");
+                    assert_eq!(value["chat_name"], "Synthetic");
+                    assert_eq!(value["author_name"], "Synthetic author");
+                    event = true;
+                }
+                Message::Membership(_) => {}
+                _ => panic!("unexpected update while the search is pending"),
+            }
+        }
     }
 
     #[test]

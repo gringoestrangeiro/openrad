@@ -38,7 +38,8 @@ HEADER = struct.Struct('!4sBBHIQI16s')
 MAX_DATAGRAM = 64000
 HELLO, STATUS, PEERS, COMMAND, BYE = 1, 2, 3, 4, 5
 SEND_ETHERNET, SEND_IPV4, SEND_UDP = 16, 17, 18
-RX_ETHERNET, RX_IPV4, RX_UDP = 64, 65, 66
+RX_ETHERNET, RX_IPV4, RX_UDP, RX_CHAT = 64, 65, 66, 67
+RX_EVENTS = (RX_ETHERNET, RX_IPV4, RX_UDP, RX_CHAT)
 RESPONSE = 128
 ERROR = 1
 UDP_SEND = struct.Struct('!4sHH')
@@ -96,12 +97,31 @@ class UDPServer:
         self.endpoint = self.sock.getsockname()
         self.clients, self.cache = {}, OrderedDict()
         self._cache_prune_at = math.inf
-        self.frames, self.replies = WakeQueue(512), WakeQueue(64)
+        self.frames, self.replies, self.chat = WakeQueue(512), WakeQueue(64), WakeQueue(256)
         self.event_sequence = 0
         self.path = profile.path / 'api.json'
         private_json(self.path, dict(protocol='ORAD', version=1, host='127.0.0.1', port=self.endpoint[1],
             token=self.token.hex(), pid=os.getpid(), uid=os.geteuid(), header_bytes=HEADER.size, mtu=MTU))
         self.engine.add_frame_listener(self.incoming)
+        # Optional so minimal/embedded engines without chat keep working.
+        if hasattr(self.engine, 'add_chat_listener'):
+            self.engine.add_chat_listener(self.chat_event)
+
+    def chat_event(self, event):
+        try:
+            self.chat.put_nowait(event)
+        except queue.Full:
+            self.engine.count('api_chat_dropped')
+
+    def deliver_chat(self, event):
+        payload = json_bytes(event)
+        for address, client in tuple(self.clients.items()):
+            if 'chat' not in client['subscribe']:
+                continue
+            self.event_sequence = self.event_sequence % 0xffffffff + 1
+            if self.send(address, encode_message(RX_CHAT, self.event_sequence, self.token, payload,
+                                                 peer=event.get('author') or event.get('rid') or 0)):
+                self.engine.count('api_chat_rx')
 
     def incoming(self, rid, frame):
         try:
@@ -138,8 +158,8 @@ class UDPServer:
 
     def _hello(self, address, body):
         subscribe = body.get('subscribe', ['ipv4'])
-        if not isinstance(subscribe, list) or len(subscribe) > 3 or any(s not in ('ethernet', 'ipv4', 'udp') for s in subscribe):
-            raise ValueError('subscribe must be a list of ethernet, ipv4 and/or udp')
+        if not isinstance(subscribe, list) or len(subscribe) > 4 or any(s not in ('ethernet', 'ipv4', 'udp', 'chat') for s in subscribe):
+            raise ValueError('subscribe must be a list of ethernet, ipv4, udp and/or chat')
         ports = body.get('ports', [])
         if not isinstance(ports, list) or len(ports) > 64 or any(type(port) is not int or not 1 <= port <= 65535 for port in ports):
             raise ValueError('ports must be a list of at most 64 UDP destination ports')
@@ -258,9 +278,9 @@ class UDPServer:
                         self.engine.count('api_packet_rx')
 
     def poll(self, timeout=.1):
-        ready = poll_readable([self.sock, self.frames.reader, self.replies.reader],
-            timeout if self.frames.empty() and self.replies.empty() else 0)
-        for messages in (self.frames, self.replies):
+        ready = poll_readable([self.sock, self.frames.reader, self.replies.reader, self.chat.reader],
+            timeout if self.frames.empty() and self.replies.empty() and self.chat.empty() else 0)
+        for messages in (self.frames, self.replies, self.chat):
             if messages.reader in ready:
                 messages.drain_wake()
         if self.sock in ready:
@@ -282,6 +302,12 @@ class UDPServer:
             except queue.Empty:
                 break
             self.deliver(rid, frame)
+        for _ in range(64):
+            try:
+                event = self.chat.get_nowait()
+            except queue.Empty:
+                break
+            self.deliver_chat(event)
         now = time.monotonic()
         self.clients = {a: c for a, c in self.clients.items() if now - c['time'] < CLIENT_TTL}
         if now > self._cache_prune_at:
@@ -297,9 +323,12 @@ class UDPServer:
 
     def close(self):
         self.engine.remove_frame_listener(self.incoming)
+        if hasattr(self.engine, 'remove_chat_listener'):
+            self.engine.remove_chat_listener(self.chat_event)
         self.sock.close()
         self.frames.close()
         self.replies.close()
+        self.chat.close()
         # Only remove this instance's discovery, never a successor's endpoint.
         try:
             value = json.loads(self.path.read_text())
@@ -377,7 +406,7 @@ class LocalClient:
                 if message['flags'] & ERROR or result.get('ok') is False:
                     raise ValueError(result.get('error', 'UDP API rejected the request'))
                 return result
-            if message['opcode'] in (RX_ETHERNET, RX_IPV4, RX_UDP):
+            if message['opcode'] in RX_EVENTS:
                 self.events.append(message)
         raise TimeoutError('UDP API request timed out; its ID may still have a pending response')
 
@@ -433,8 +462,14 @@ class LocalClient:
                 if time.monotonic() >= until:
                     raise
                 continue
-            if message['opcode'] in (RX_ETHERNET, RX_IPV4, RX_UDP):
+            if message['opcode'] in RX_EVENTS:
                 return message
+
+    @staticmethod
+    def chat_event(message):
+        if message['opcode'] != RX_CHAT:
+            raise ValueError('expected a chat event')
+        return json.loads(message['payload'])
 
     @staticmethod
     def udp_payload(message):
@@ -559,6 +594,62 @@ class PacketChannel:
         self.close()
 
 
+class ChatChannel:
+    """Bounded async stream of chat events (dicts), fed by the control thread."""
+    def __init__(self, owner, capacity):
+        self.owner, self.queue = owner, asyncio.Queue(capacity)
+        self.closed, self.dropped = False, 0
+        owner._engine.add_chat_listener(self._incoming)
+
+    def _incoming(self, event):
+        def deliver():
+            if self.closed:
+                return
+            try:
+                self.queue.put_nowait(dict(event))
+            except asyncio.QueueFull:
+                self.dropped += 1
+        try:
+            self.owner._loop.call_soon_threadsafe(deliver)
+        except RuntimeError:
+            pass  # The embedding application already closed its loop.
+
+    async def receive(self, timeout=None):
+        if self.closed:
+            raise ChannelClosed('chat channel is closed')
+        event = await (self.queue.get() if timeout is None else asyncio.wait_for(self.queue.get(), timeout))
+        if event is _CLOSED:
+            self.queue.put_nowait(_CLOSED)
+            raise ChannelClosed('chat channel is closed')
+        return event
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.owner._engine is not None:
+            self.owner._engine.remove_chat_listener(self._incoming)
+        self.owner._chat_channels.discard(self)
+        while not self.queue.empty():
+            self.queue.get_nowait()
+        self.queue.put_nowait(_CLOSED)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return await self.receive()
+        except ChannelClosed:
+            raise StopAsyncIteration from None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        self.close()
+
+
 class OpenRad:
     """Async Linux client, with packets exchanged directly through memory.
 
@@ -606,7 +697,7 @@ class OpenRad:
         self._loop = self._engine = self._profile = self._server = None
         self._lifecycle = asyncio.Lock()
         self._bootstrap_stop = threading.Event()
-        self._channels, self._requests = set(), set()
+        self._channels, self._requests, self._chat_channels = set(), set(), set()
         self._default_channel = self._monitor = self._close_task = None
         self._default_active, self._default_pending = False, deque()
         self._inbox, self._inbox_lock = queue.Queue(bridge_queue), threading.Lock()
@@ -827,6 +918,33 @@ class OpenRad:
     async def set_force_relay(self, enabled, **options):
         return await self.command('force_relay', enabled=enabled, **options)
 
+    # Chat targets: network= (joined name or hex ID), rid= (private) or chat_id=.
+    async def chat_list(self, **options):
+        return (await self.command('chat_list', **options))['chats']
+
+    async def chat_open(self, rid, **options):
+        return await self.command('chat_open', rid=rid, **options)
+
+    async def chat_send(self, text, **target):
+        return await self.command('chat_send', text=text, **target)
+
+    async def chat_history(self, count=50, **target):
+        return (await self.command('chat_history', count=count, **target))['messages']
+
+    async def chat_read(self, **target):
+        return await self.command('chat_read', **target)
+
+    def chat_events(self, capacity=None):
+        """Subscribe to incoming chat events; close the channel when done."""
+        self._check_loop()
+        self._require_engine()
+        capacity = self.receive_queue if capacity is None else capacity
+        if type(capacity) is not int or not 1 <= capacity <= 65536:
+            raise ValueError('capacity must be 1–65536')
+        channel = ChatChannel(self, capacity)
+        self._chat_channels.add(channel)
+        return channel
+
     @staticmethod
     def _peer_id(peer):
         if type(peer) is not int or not 0 <= peer < 1 << 64:
@@ -967,7 +1085,7 @@ class OpenRad:
             self._udp_pending = None
         if not self._closed and self._server is not None:
             self._server.poll(0)
-            if not self._server.frames.empty() or not self._server.replies.empty():
+            if not self._server.frames.empty() or not self._server.replies.empty() or not self._server.chat.empty():
                 # poll() drains the wake socket but processes at most 64 items.
                 # Keep draining queued batches without waiting for new traffic.
                 self._udp_pending = self._loop.call_soon(self._poll_udp)
@@ -995,6 +1113,8 @@ class OpenRad:
         async with self._lifecycle:
             self._closed = True
             for channel in tuple(self._channels):
+                channel.close()
+            for channel in tuple(self._chat_channels):
                 channel.close()
             for future in tuple(self._requests):
                 if not future.done():
@@ -2152,7 +2272,75 @@ def parser():
     udp.add_argument('message', nargs='?', default='openrad-python UDP echo')
     udp.add_argument('--source-port', type=int, default=49001)
     udp.add_argument('--wait', type=float, default=5, help='seconds to wait for an exact reply; 0 sends only')
+    chat = sub.add_parser('chat', help='Radmin VPN network and private chat')
+    actions = chat.add_subparsers(dest='chat_command', required=True)
+
+    def target(cmd):
+        group = cmd.add_mutually_exclusive_group(required=True)
+        group.add_argument('--network', help='network chat, by joined network name or hex ID')
+        group.add_argument('--rid', type=int, help='private chat with a peer RID')
+        group.add_argument('--chat', type=int, dest='chat_id', help='chat ID from chat list')
+    actions.add_parser('list', help='list network and private chats')
+    send = actions.add_parser('send', help='send a message')
+    target(send)
+    send.add_argument('text', nargs='+')
+    history = actions.add_parser('history', help='fetch messages from the server')
+    target(history)
+    history.add_argument('--count', type=int, default=50)
+    history.add_argument('--before', type=int, help='messages older than this message ID')
+    history.add_argument('--after', type=int, help='messages newer than this message ID')
+    opened = actions.add_parser('open', help='open (or reopen) a private chat with a peer')
+    opened.add_argument('rid', type=int)
+    read = actions.add_parser('read', help='send a read receipt')
+    target(read)
+    read.add_argument('--message', type=int, dest='message_id', help='defaults to the latest message')
+    for name in ('typing', 'close'):
+        target(actions.add_parser(name))
+    edit = actions.add_parser('edit', help='edit one of your messages')
+    target(edit)
+    edit.add_argument('message_id', type=int)
+    edit.add_argument('text', nargs='+')
+    delete = actions.add_parser('delete', help='delete your messages')
+    target(delete)
+    delete.add_argument('message_ids', type=int, nargs='+')
+    listen = actions.add_parser('listen', help='print incoming chat events as JSON lines')
+    listen.add_argument('--duration', type=float, default=0)
     return cli
+
+
+def chat_command(client, args):
+    action = args.chat_command
+    if action == 'listen':
+        client.hello(subscribe=('chat',))
+        print_json(dict(event='chat_listening'))
+        until = time.monotonic() + args.duration if args.duration else float('inf')
+        while time.monotonic() < until:
+            try:
+                message = client.receive(min(30, until - time.monotonic()))
+            except TimeoutError:
+                continue
+            if message['opcode'] == RX_CHAT:
+                print_json(LocalClient.chat_event(message))
+        return dict(ok=True)
+    if action == 'list':
+        return client.command('chat_list')
+    if action == 'open':
+        return client.command('chat_open', rid=args.rid)
+    fields = {key: getattr(args, key) for key in ('network', 'rid', 'chat_id') if getattr(args, key) is not None}
+    if action in ('send', 'edit'):
+        fields['text'] = ' '.join(args.text)
+    if action == 'history':
+        fields.update(count=args.count)
+        for key in ('before', 'after'):
+            if getattr(args, key) is not None:
+                fields[key] = getattr(args, key)
+    elif action == 'read' and args.message_id:
+        fields['message_id'] = args.message_id
+    elif action == 'edit':
+        fields['message_id'] = args.message_id
+    elif action == 'delete':
+        fields['message_ids'] = args.message_ids
+    return client.command('chat_' + action, **fields)
 
 
 def main(argv=None):
@@ -2189,6 +2377,8 @@ def main(argv=None):
                 value = client.command('connect', rid=args.rid)
             elif args.command == 'stop':
                 value = client.command('stop')
+            elif args.command == 'chat':
+                value = chat_command(client, args)
             elif args.command == 'ping':
                 if not 1 <= args.count <= 10 or not 0 < args.timeout <= 60:
                     raise ValueError('ping count must be 1–10 and timeout 0–60 seconds')

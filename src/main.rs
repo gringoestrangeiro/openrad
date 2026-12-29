@@ -3,7 +3,7 @@
 use openrad::daemon;
 
 use anyhow::{ensure, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use openrad::{
     early_log::{self, Stage},
     i18n::{self, Language, LanguagePreference},
@@ -166,6 +166,11 @@ enum Command {
         #[arg(action = clap::ArgAction::Set)]
         enabled: bool,
     },
+    /// Radmin VPN network chat and private chat.
+    Chat {
+        #[command(subcommand)]
+        action: ChatAction,
+    },
     #[command(name = "__daemon", hide = true)]
     __Daemon {
         #[arg(long)]
@@ -187,6 +192,96 @@ enum Command {
         peer: Vec<Ipv4Addr>,
         #[arg(long)]
         lan: bool,
+    },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct ChatTargetArgs {
+    /// Network chat, by joined network name or ID.
+    #[arg(long)]
+    network: Option<String>,
+    /// Private chat with a peer RID.
+    #[arg(long)]
+    rid: Option<u64>,
+    /// Chat ID from `openrad chat list`.
+    #[arg(long = "chat")]
+    chat_id: Option<u64>,
+}
+impl ChatTargetArgs {
+    fn target(self) -> openrad::chat::ChatTarget {
+        use openrad::chat::ChatTarget;
+        match (self.network, self.rid, self.chat_id) {
+            (Some(network), _, _) => ChatTarget::Network(network),
+            (_, Some(rid), _) => ChatTarget::Rid(rid),
+            (_, _, chat) => ChatTarget::Chat(chat.unwrap_or(0)),
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ChatAction {
+    /// List network and private chats.
+    List,
+    /// Send a message (opens a private chat when needed).
+    Send {
+        #[command(flatten)]
+        target: ChatTargetArgs,
+        #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// Fetch messages from the server.
+    History {
+        #[command(flatten)]
+        target: ChatTargetArgs,
+        #[arg(long, default_value_t = 50)]
+        count: u32,
+        /// Messages older than this message ID.
+        #[arg(long, conflicts_with = "after")]
+        before: Option<u64>,
+        /// Messages newer than this message ID.
+        #[arg(long)]
+        after: Option<u64>,
+    },
+    /// Open (or reopen) a private chat with a peer.
+    Open { rid: u64 },
+    /// Send a read receipt (defaults to the latest message).
+    Read {
+        #[command(flatten)]
+        target: ChatTargetArgs,
+        #[arg(long = "message")]
+        message_id: Option<u64>,
+    },
+    /// Send a typing notification.
+    Typing {
+        #[command(flatten)]
+        target: ChatTargetArgs,
+    },
+    /// Edit one of your messages.
+    Edit {
+        #[command(flatten)]
+        target: ChatTargetArgs,
+        message_id: u64,
+        #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// Delete your messages.
+    Delete {
+        #[command(flatten)]
+        target: ChatTargetArgs,
+        #[arg(required = true, num_args = 1..)]
+        message_ids: Vec<u64>,
+    },
+    /// Close a private chat.
+    Close {
+        #[command(flatten)]
+        target: ChatTargetArgs,
+    },
+    /// Print incoming chat events until interrupted.
+    Listen {
+        /// Stop after this many seconds (0 waits until interrupted).
+        #[arg(long, default_value_t = 0)]
+        duration: u64,
     },
 }
 
@@ -240,6 +335,7 @@ impl Command {
             Self::Unblock { .. } => "unblock",
             Self::Blocked => "blocked",
             Self::ForceRelay { .. } => "force_relay",
+            Self::Chat { .. } => "chat",
             Self::__Daemon { .. } => "daemon",
             Self::TapHelper { .. } => "tap_helper",
         }
@@ -437,8 +533,292 @@ fn change_server(dir: &daemon::DataDir, action: ServerAction) -> Result<daemon::
 }
 
 #[cfg(any(unix, windows))]
-fn run_command(cli: Cli) -> Result<daemon::Reply> {
+fn chat_command(
+    dir: &daemon::DataDir,
+    action: ChatAction,
+    machine: bool,
+    language: Language,
+) -> Result<daemon::Reply> {
+    use openrad::chat::ChatRequest;
+    let request = match action {
+        ChatAction::Listen { duration } => return chat_listen(dir, duration, machine, language),
+        ChatAction::List => ChatRequest::List,
+        ChatAction::Open { rid } => ChatRequest::Open { rid },
+        ChatAction::Send { target, text } => ChatRequest::Send {
+            target: target.target(),
+            text: text.join(" "),
+        },
+        ChatAction::History {
+            target,
+            count,
+            before,
+            after,
+        } => ChatRequest::History {
+            target: target.target(),
+            count,
+            before,
+            after,
+        },
+        ChatAction::Read { target, message_id } => ChatRequest::Read {
+            target: target.target(),
+            message_id,
+            delivered: false,
+        },
+        ChatAction::Typing { target } => ChatRequest::Typing {
+            target: target.target(),
+        },
+        ChatAction::Edit {
+            target,
+            message_id,
+            text,
+        } => ChatRequest::Edit {
+            target: target.target(),
+            message_id,
+            text: text.join(" "),
+        },
+        ChatAction::Delete {
+            target,
+            message_ids,
+        } => ChatRequest::Delete {
+            target: target.target(),
+            message_ids,
+        },
+        ChatAction::Close { target } => ChatRequest::Close {
+            target: target.target(),
+        },
+    };
+    if let ChatRequest::Send { text, .. } | ChatRequest::Edit { text, .. } = &request {
+        openrad::chat::validate_text(text)?;
+    }
+    daemon::request_with_timeout(
+        dir,
+        &daemon::Request::Chat { request },
+        daemon::CHAT_REQUEST_TIMEOUT,
+    )
+}
+
+/// Stream chat events: JSON lines with `--json`, readable lines otherwise.
+#[cfg(any(unix, windows))]
+fn chat_listen(
+    dir: &daemon::DataDir,
+    duration: u64,
+    machine: bool,
+    language: Language,
+) -> Result<daemon::Reply> {
+    use daemon::Request;
+    let reply = daemon::request(
+        dir,
+        &Request::ChatEvents {
+            after: None,
+            wait_ms: 0,
+        },
+    )?;
+    ensure!(reply.ok, "{}", reply.message);
+    let mut cursor = reply.data["next"].as_u64().unwrap_or(0);
+    if machine {
+        println!("{}", json!({"event": "chat_listening", "next": cursor}));
+    } else {
+        eprintln!(
+            "{}",
+            language.text("Listening for chat events. Press Ctrl+C to stop.")
+        );
+    }
+    let until = (duration > 0).then(|| Instant::now() + Duration::from_secs(duration));
+    loop {
+        let wait = match until {
+            Some(until) => until.saturating_duration_since(Instant::now()),
+            None => daemon::CHAT_EVENT_WAIT_LIMIT,
+        }
+        .min(daemon::CHAT_EVENT_WAIT_LIMIT);
+        if wait.is_zero() {
+            break;
+        }
+        let reply = daemon::request_with_timeout(
+            dir,
+            &Request::ChatEvents {
+                after: Some(cursor),
+                wait_ms: wait.as_millis() as u64,
+            },
+            wait + Duration::from_secs(10),
+        )?;
+        if !reply.ok {
+            return Ok(reply);
+        }
+        cursor = reply.data["next"].as_u64().unwrap_or(cursor);
+        if let Some(missed) = reply.data["missed"].as_u64().filter(|n| *n > 0) {
+            eprintln!(
+                "{}",
+                language.format(
+                    "{count} older chat events were skipped",
+                    &[("count", &missed.to_string())]
+                )
+            );
+        }
+        let mut stdout = std::io::stdout().lock();
+        for event in reply.data["events"].as_array().into_iter().flatten() {
+            if machine {
+                writeln!(stdout, "{event}")?;
+            } else {
+                writeln!(stdout, "{}", chat_event_line(event, language))?;
+            }
+        }
+        stdout.flush()?;
+    }
+    Ok(daemon::Reply {
+        ok: true,
+        message: "Stopped listening for chat events".into(),
+        data: Value::Null,
+    })
+}
+
+#[cfg(any(unix, windows))]
+fn chat_author(message: &Value, language: Language) -> String {
+    if message["own"] == true {
+        return language.text("You").to_owned();
+    }
+    message["author_name"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("RID {}", message["author"]))
+}
+
+/// One readable chat message line, with its ID for `chat edit`/`chat delete`.
+#[cfg(any(unix, windows))]
+fn chat_message_line(message: &Value, chat: Option<&str>, language: Language) -> String {
+    let author = chat_author(message, language);
+    let system = match message["kind"].as_u64() {
+        Some(1) => Some(language.text("Private chat started").to_owned()),
+        Some(137) => Some(language.format("{name} left", &[("name", &author)])),
+        Some(138) => Some(language.format("{name} joined", &[("name", &author)])),
+        _ => None,
+    };
+    let time = openrad::chat::time_label(
+        message["time_ms"].as_u64().unwrap_or(0),
+        openrad::chat::unix_now_ms(),
+    );
+    let id = message["message_id"].to_string();
+    if let Some(text) = system {
+        return match chat {
+            Some(chat) => format!("[{time}] {chat} · {text}  #{id}"),
+            None => format!("[{time}] {text}  #{id}"),
+        };
+    }
+    let text = if message["deleted"] == true {
+        language.text("Message deleted").to_owned()
+    } else {
+        let text = message["text"].as_str().unwrap_or_default();
+        if message["edited"] == true {
+            format!("{text} ({})", language.text("edited"))
+        } else {
+            text.to_owned()
+        }
+    };
+    match chat {
+        Some(chat) => format!("[{time}] {chat} · {author}: {text}  #{id}"),
+        None => format!("[{time}] {author}: {text}  #{id}"),
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn chat_event_line(event: &Value, language: Language) -> String {
+    let chat = event["chat_name"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| event["chat_id"].to_string());
+    let id = event["message_id"].to_string();
+    match event["event"].as_str().unwrap_or_default() {
+        "message" => chat_message_line(event, Some(&chat), language),
+        "status" if event["status"] == 3 => language.format(
+            "{chat}: message {id} was read",
+            &[("chat", &chat), ("id", &id)],
+        ),
+        "status" => language.format(
+            "{chat}: message {id} was delivered",
+            &[("chat", &chat), ("id", &id)],
+        ),
+        "typing" => language.format(
+            "{chat}: {name} is typing…",
+            &[
+                ("chat", &chat),
+                (
+                    "name",
+                    &event["author_name"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("RID {}", event["rid"])),
+                ),
+            ],
+        ),
+        "private_chat" => language.format(
+            "Private chat with {name} is open (chat {id})",
+            &[("name", &chat), ("id", &event["chat_id"].to_string())],
+        ),
+        "chat_left" => language.format("{chat}: private chat closed", &[("chat", &chat)]),
+        _ => event.to_string(),
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn chat_human(reply: &daemon::Reply, language: Language) -> String {
+    let data = &reply.data;
+    let mut lines = Vec::new();
+    if let Some(chats) = data["chats"].as_array() {
+        if chats.is_empty() {
+            lines.push(
+                language
+                    .text("No chats yet. Join a network or message a peer.")
+                    .to_owned(),
+            );
+        }
+        for chat in chats {
+            let (kind, target) = if chat["type"] == "network" {
+                (
+                    language.text("network"),
+                    chat["network_id"].as_str().unwrap_or("?").to_owned(),
+                )
+            } else {
+                (language.text("private"), format!("RID {}", chat["peer"]))
+            };
+            let mut line = format!(
+                "{}  {kind}  {}  [{target}]",
+                chat["chat_id"],
+                chat["name"].as_str().unwrap_or("?"),
+            );
+            if chat["closed"] == true {
+                line.push_str(&format!("  ({})", language.text("closed")));
+            }
+            lines.push(line);
+        }
+    } else if let Some(messages) = data["messages"].as_array() {
+        if messages.is_empty() {
+            lines.push(language.text("No messages.").to_owned());
+        }
+        let own = data["own_rid"].as_u64();
+        for message in messages {
+            let mut message = message.clone();
+            message["own"] = json!(own.is_some() && message["author"].as_u64() == own);
+            lines.push(chat_message_line(&message, None, language));
+        }
+    } else if let Some(id) = data["message_id"].as_u64() {
+        lines.push(language.format("Message sent (#{id})", &[("id", &id.to_string())]));
+    } else if data.get("type").is_some() {
+        lines.push(language.format(
+            "Private chat with {name} is open (chat {id})",
+            &[
+                ("name", data["name"].as_str().unwrap_or("?")),
+                ("id", &data["chat_id"].to_string()),
+            ],
+        ));
+    } else {
+        lines.push(language.message(&reply.message));
+    }
+    lines.join("\n")
+}
+
+#[cfg(any(unix, windows))]
+fn run_command(cli: Cli, language: Language) -> Result<daemon::Reply> {
     use daemon::{MemberActionWire, Request};
+    let machine = cli.json;
     early_log::checkpoint(Stage::ProfileOpen);
     let dir = daemon::DataDir::open(cli.data_dir)?;
     early_log::checkpoint(Stage::ProfileReady);
@@ -722,6 +1102,7 @@ fn run_command(cli: Cli) -> Result<daemon::Reply> {
                 data: Value::Null,
             }
         }
+        Command::Chat { action } => chat_command(&dir, action, machine, language)?,
         Command::TapHelper { .. } => unreachable!(),
     })
 }
@@ -846,6 +1227,9 @@ fn print_reply(reply: &daemon::Reply, machine: bool, language: Language) -> Resu
 
 #[cfg(any(unix, windows))]
 fn human_reply(reply: &daemon::Reply, language: Language) -> String {
+    if reply.data.get("chat_id").is_some() || reply.data.get("chats").is_some() {
+        return chat_human(reply, language);
+    }
     if let Some(rtt_ms) = reply.data["rtt_ms"].as_f64() {
         return language.format("RTT: {ms} ms", &[("ms", &format!("{rtt_ms:.1}"))]);
     }
@@ -1035,7 +1419,7 @@ fn execute() -> Result<()> {
     #[cfg(any(unix, windows))]
     {
         let machine = cli.json;
-        let reply = run_command(cli)?;
+        let reply = run_command(cli, language)?;
         early_log::reply(reply.ok, reply.data["error"].as_str());
         print_reply(&reply, machine, language)?;
         if !reply.ok {
@@ -1123,6 +1507,54 @@ mod tests {
                 action: Some(ServerAction::Reset)
             }
         ));
+    }
+    #[test]
+    fn chat_commands_require_exactly_one_target_and_join_message_words() {
+        assert!(Cli::try_parse_from(["openrad", "chat", "send", "hello"]).is_err());
+        assert!(Cli::try_parse_from([
+            "openrad",
+            "chat",
+            "send",
+            "--rid",
+            "5",
+            "--network",
+            "Example",
+            "hi"
+        ])
+        .is_err());
+        let Command::Chat {
+            action: ChatAction::Send { target, text },
+        } = Cli::try_parse_from([
+            "openrad",
+            "chat",
+            "send",
+            "--network",
+            "Example",
+            "hi",
+            "-there",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected chat send");
+        };
+        assert_eq!(
+            target.target(),
+            openrad::chat::ChatTarget::Network("Example".into())
+        );
+        assert_eq!(text.join(" "), "hi -there");
+        assert!(matches!(
+            Cli::try_parse_from(["openrad", "chat", "delete", "--chat", "9", "1", "2"])
+                .unwrap()
+                .command,
+            Command::Chat {
+                action: ChatAction::Delete { ref message_ids, .. }
+            } if message_ids == &[1, 2]
+        ));
+        assert!(Cli::try_parse_from([
+            "openrad", "chat", "history", "--rid", "5", "--before", "1", "--after", "2"
+        ])
+        .is_err());
     }
     #[test]
     fn private_passwords_do_not_enter_arguments() {

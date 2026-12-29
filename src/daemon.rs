@@ -8,6 +8,7 @@ mod windows_pipe;
 mod windows_spawn;
 
 use crate::{
+    chat::ChatRequest,
     diagnostics::Diagnostics,
     early_log::{self, Stage},
     network::{MemberAction, NetworkPassword, NetworkRequest},
@@ -45,6 +46,15 @@ const REQUEST_LIMIT: u64 = PREFERENCES_LIMIT + 1024;
 const REPLY_LIMIT: u64 = 8 * 1024 * 1024;
 const CONTROL_CONNECTION_LIMIT: usize = 32;
 const COMMAND_QUEUE_LIMIT: usize = 128;
+/// Chat events retained for `chat_events` polling, and returned per reply.
+const CHAT_EVENT_LIMIT: usize = 256;
+const CHAT_EVENT_BATCH: usize = 64;
+/// Longest `chat_events` wait; a poll holds one of the bounded control workers.
+pub const CHAT_EVENT_WAIT_LIMIT: Duration = Duration::from_secs(20);
+/// Paced chat sends may wait in the engine queue before their reply.
+const CHAT_COMMAND_TIMEOUT: Duration = Duration::from_secs(50);
+/// Frontends wait this long for a chat command reply.
+pub const CHAT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(unix)]
 const SOCKET: &str = "control.sock";
 
@@ -676,6 +686,18 @@ pub enum Request {
         name: String,
     },
     Reconnect,
+    /// Network or private chat command; see `chat::ChatRequest`.
+    Chat {
+        request: ChatRequest,
+    },
+    /// Chat events after a cursor. Without a cursor, returns the current one.
+    /// Waits up to `wait_ms` (at most 20 s) for the first new event.
+    ChatEvents {
+        #[serde(default)]
+        after: Option<u64>,
+        #[serde(default)]
+        wait_ms: u64,
+    },
     Stop,
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -709,6 +731,7 @@ impl Request {
                 password: None,
             },
             Command::Leave(network) => Self::Leave { network },
+            Command::Chat(request) => Self::Chat { request },
             Command::Network(request) => match request {
                 NetworkRequest::Join { name, password } => Self::Join { name, password },
                 NetworkRequest::Create { name, password } => Self::Create { name, password },
@@ -1341,9 +1364,46 @@ struct State {
     session_stop: Option<Arc<AtomicBool>>,
     pending: BTreeMap<u64, Sender<Reply>>,
 }
+/// Bounded chat event history with increasing sequence numbers.
+#[derive(Default)]
+struct ChatLog {
+    latest: u64,
+    events: std::collections::VecDeque<(u64, Value)>,
+}
+impl ChatLog {
+    fn push(&mut self, event: Value) {
+        self.latest += 1;
+        self.events.push_back((self.latest, event));
+        while self.events.len() > CHAT_EVENT_LIMIT {
+            self.events.pop_front();
+        }
+    }
+    /// Events after `after`; a cursor from an earlier service restarts at 0.
+    fn after(&self, after: u64) -> (Vec<Value>, u64, u64) {
+        let after = if after > self.latest { 0 } else { after };
+        let first = self.events.front().map_or(self.latest + 1, |(seq, _)| *seq);
+        let missed = first.saturating_sub(after + 1);
+        let mut next = after.max(first.saturating_sub(1)).min(self.latest);
+        let events = self
+            .events
+            .iter()
+            .filter(|(seq, _)| *seq > after)
+            .take(CHAT_EVENT_BATCH)
+            .map(|(seq, event)| {
+                next = *seq;
+                let mut event = event.clone();
+                event["seq"] = json!(seq);
+                event
+            })
+            .collect();
+        (events, next, missed)
+    }
+}
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    chat: Mutex<ChatLog>,
+    chat_ready: Condvar,
     /// Serializes read-modify-write changes to persisted settings and identity.
     /// They hit the disk or credential store, which can be slow or wait on the
     /// user; `state` must stay free for the engine, which publishes through it.
@@ -1375,6 +1435,8 @@ impl Shared {
                 pending: BTreeMap::new(),
             }),
             changed: Condvar::new(),
+            chat: Mutex::new(ChatLog::default()),
+            chat_ready: Condvar::new(),
             config: Mutex::new(()),
             shutdown: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
@@ -1401,6 +1463,35 @@ impl Shared {
             stop.store(true, Ordering::Relaxed);
         }
         self.changed.notify_all();
+        self.chat_ready.notify_all();
+    }
+    fn lock_chat(&self) -> MutexGuard<'_, ChatLog> {
+        self.chat.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn chat_events(&self, after: Option<u64>, wait_ms: u64) -> Reply {
+        let mut log = self.lock_chat();
+        let Some(after) = after else {
+            return Reply::ok(
+                "Chat events",
+                json!({"events": [], "next": log.latest, "missed": 0}),
+            );
+        };
+        let until = Instant::now() + Duration::from_millis(wait_ms).min(CHAT_EVENT_WAIT_LIMIT);
+        loop {
+            let (events, next, missed) = log.after(after);
+            let remaining = until.saturating_duration_since(Instant::now());
+            if !events.is_empty() || remaining.is_zero() || self.shutdown.load(Ordering::Relaxed) {
+                return Reply::ok(
+                    "Chat events",
+                    json!({"events": events, "next": next, "missed": missed}),
+                );
+            }
+            log = self
+                .chat_ready
+                .wait_timeout(log, remaining)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
     fn publish_session(
         &self,
@@ -1479,6 +1570,20 @@ impl Shared {
                     });
                 }
             }
+            Update::ChatResult {
+                id,
+                ok,
+                message,
+                data,
+            } => {
+                if let Some(waiter) = self.lock_state().pending.remove(&id) {
+                    let _ = waiter.send(Reply { ok, message, data });
+                }
+            }
+            Update::ChatEvent(event) => {
+                self.lock_chat().push(event);
+                self.chat_ready.notify_all();
+            }
             Update::Operation { .. } | Update::Catalog { .. } => {}
         }
     }
@@ -1539,9 +1644,12 @@ impl Shared {
             Command::Ping { peer } => Some(*peer),
             _ => None,
         };
+        let chat = matches!(&command, Command::Chat(_));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let timeout = if ping.is_some() {
             runtime::PING_TIMEOUT
+        } else if chat {
+            CHAT_COMMAND_TIMEOUT
         } else {
             Duration::from_secs(27)
         };
@@ -1918,6 +2026,8 @@ impl Shared {
                 }
                 Reply::ok("Reconnecting with the same identity…", Value::Null)
             }
+            Request::Chat { request } => self.command(Command::Chat(request)),
+            Request::ChatEvents { after, wait_ms } => self.chat_events(after, wait_ms),
             Request::Stop => Reply::ok("Service stopping", Value::Null),
         })
     }
@@ -3474,5 +3584,77 @@ mod tests {
             catalog: None,
         });
         assert_eq!(rx.recv().unwrap().message, "done");
+    }
+
+    #[test]
+    fn chat_results_reach_their_waiter_and_events_are_polled_with_a_bounded_cursor() {
+        let shared = Arc::new(shared());
+        let (tx, rx) = mpsc::channel();
+        shared.state.lock().unwrap().pending.insert(3, tx);
+        shared.update(Update::ChatResult {
+            id: 3,
+            ok: true,
+            message: "Message sent".into(),
+            data: json!({"chat_id": 1, "message_id": 2}),
+        });
+        let reply = rx.recv().unwrap();
+        assert!(reply.ok && reply.data["message_id"] == 2);
+        let cursor = shared.chat_events(None, 0);
+        assert_eq!(cursor.data["next"], 0);
+        // A waiting poll returns as soon as an event arrives.
+        let poller = {
+            let shared = shared.clone();
+            thread::spawn(move || shared.chat_events(Some(0), 10_000))
+        };
+        thread::sleep(Duration::from_millis(50));
+        shared.update(Update::ChatEvent(json!({"event": "typing", "chat_id": 1})));
+        let reply = poller.join().unwrap();
+        assert_eq!(reply.data["events"][0]["seq"], 1);
+        assert_eq!(reply.data["next"], 1);
+        for index in 0..CHAT_EVENT_LIMIT + 10 {
+            shared.update(Update::ChatEvent(
+                json!({"event": "typing", "index": index}),
+            ));
+        }
+        let reply = shared.chat_events(Some(1), 0);
+        let events = reply.data["events"].as_array().unwrap();
+        assert_eq!(events.len(), CHAT_EVENT_BATCH);
+        assert_eq!(
+            reply.data["missed"], 10,
+            "the oldest events left the bounded log"
+        );
+        assert_eq!(reply.data["next"], events.last().unwrap()["seq"]);
+        // A cursor from a previous service restarts from the retained events.
+        let restarted = shared.chat_events(Some(u64::MAX), 0);
+        assert_eq!(
+            restarted.data["events"].as_array().unwrap().len(),
+            CHAT_EVENT_BATCH
+        );
+        let latest = shared.lock_chat().latest;
+        let empty = shared.chat_events(Some(latest), 0);
+        assert!(empty.data["events"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn chat_requests_use_the_tagged_json_contract() {
+        let request: Request = serde_json::from_str(
+            r#"{"command":"chat","request":{"action":"send","target":{"network":"Synthetic"},"text":"hi"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            request,
+            Request::Chat {
+                request: ChatRequest::Send { .. }
+            }
+        ));
+        let events: Request =
+            serde_json::from_str(r#"{"command":"chat_events","after":4}"#).unwrap();
+        assert!(matches!(
+            events,
+            Request::ChatEvents {
+                after: Some(4),
+                wait_ms: 0
+            }
+        ));
     }
 }

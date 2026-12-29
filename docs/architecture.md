@@ -8,6 +8,7 @@ OpenRad is a Cargo workspace with a reusable library (`openrad`), a CLI (`openra
 | `crypto` | Registration/session cryptography and mutual peer authentication |
 | `protocol` | Bounded message parsing, memberships, and candidate validation |
 | `network` | Shared public/private join authentication and correlated network administration commands |
+| `chat` | Network and private chat on the control session: bounded builders/parsers, chat state, paced send queue and event publication |
 | `session` | Framed service connection and session lifecycle |
 | `peer` | Outgoing transport selection, authentication, and relay fallback |
 | `incoming` | Bounded incoming offers, candidate setup, and acceptor authentication |
@@ -59,6 +60,23 @@ A panic in the engine loop, control worker, peer worker or transport setup task 
 On Linux, established workers wait on their socket and a coalesced `eventfd` notification. Queued frames and cancellation wake the same wait; reliable UDP retransmission and keepalive deadlines bound it. The engine similarly waits for TAP readiness and peer/control events. Windows uses manual-reset events for local notifications and TAP overlapped-read completion, with `WaitForMultipleObjects` in the engine; established socket workers retain bounded portable polling. External command and cancellation checks remain bounded by 50 ms outside interface setup. Other control-only platforms use a condition-variable notification fallback. These notifications are local and add no network bytes.
 
 Desktop peer lists borrow the current snapshot. The daemon shares immutable snapshots and serializes status after releasing the state lock; the desktop moves received JSON subtrees into their parsers. Consecutive queued state snapshots are coalesced, preserving phase transitions and operation results as ordered barriers. Peer presentation data and list ordering are cached. Peer rows and long network lists build only the rows in view; offscreen rows reserve their measured, or same-kind estimated, height without rebuilding their controls. See [performance](performance.md) for isolated measurements and validation scope.
+
+## Chat
+
+Chat uses only the authenticated control session (client ops 48/49, server
+ops 47/48/49; see [the protocol reference](../clients/python/docs/CHAT.md)).
+Network chat IDs come from membership snapshots, join/create replies and
+membership changes; existing private chats come from the login snapshot. The
+control worker owns a `ChatService` beside, not inside, the correlated
+network-operation slot, so a pending join or search never delays chat and chat
+never blocks a network operation. Frontend chat commands use a separate
+32-entry queue; the service paces sends/edits 2 s apart (at most 64 waiting,
+30 s queue wait), retries flood refusals up to five times, completes status and
+typing commands locally because the server does not answer them, and expires
+other requests after 15 s. Per-chat message logs, names and chats are bounded.
+Chat records that fail validation are logged by operation and size only and
+never end the VPN session. Incoming events reach frontends through a bounded
+256-event daemon log polled by `chat_events` with a cursor (waits at most 20 s).
 
 ## Privileges and persistence
 

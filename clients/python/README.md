@@ -224,6 +224,29 @@ uses four handshakes. Linux I/O uses `poll()`, accepting descriptors above
 1023 without root. A low open-file limit can be raised up to the user's hard
 limit, e.g. with `ulimit -n 4096`.
 
+## Chat
+
+Network chat (public and private networks) and private 1:1 chat use the
+official Radmin VPN chat protocol through the coordination server, so they
+interoperate with Radmin VPN users. Messages are relayed by the server; no peer
+connection is needed.
+
+```sh
+python3 openrad.py chat list                                   # network and private chats
+python3 openrad.py chat send --network "My network" hello all  # network chat
+python3 openrad.py chat send --rid 123456789 hi                # private chat (opened on demand)
+python3 openrad.py chat history --network "My network" --count 20
+python3 openrad.py chat listen                                 # incoming events as JSON lines
+python3 openrad.py chat read --rid 123456789                   # read receipt
+```
+
+`edit`, `delete`, `typing`, `close` and `open` are also available. From
+asyncio, use `await client.chat_send('hi', network='My network')`,
+`chat_history`, `chat_list`, and `async for event in client.chat_events()`.
+The service enforces a flood limit of about one message per 1–2 s; the client
+spaces sends 2 s apart and retries automatically. Protocol details are in
+[docs/CHAT.md](docs/CHAT.md).
+
 ## Use application UDP without TUN
 
 You can test with two of your own clients on the same network. On client B:
@@ -314,6 +337,7 @@ Integers are network order, big-endian. The Python layout is
 | `0x40` | RX_ETHERNET | Received Ethernet frame |
 | `0x41` | RX_IPV4 | Received IPv4 packet |
 | `0x42` | RX_UDP | Source IPv4, destination IPv4, source port (`u16`), destination port (`u16`), data |
+| `0x43` | RX_CHAT | JSON chat event (subscribe with `"chat"`); see [docs/CHAT.md](docs/CHAT.md) |
 
 Replies use `opcode | 0x80`, the request's ID, and JSON with `ok`. RX events
 carry the authenticated RID in the header plus an event sequence; the

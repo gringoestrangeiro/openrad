@@ -315,6 +315,39 @@ o problema de driver ou autorização. Uma operação de rede que expirou pode
 ter chegado ao servidor; confira `status` e `networks` após a reconexão antes
 de repetir uma alteração cujo resultado ficou incerto.
 
+## Chat
+
+Os chats de rede do Radmin VPN (um por rede pública ou privada em que você
+entrou) e os chats privados 1:1 passam pela sessão autenticada com o servidor
+de coordenação, não pelos canais entre peers. Por isso funcionam sem interface
+TAP (`start --no-tap`) e com peers desconectados da VPN. `DESTINO` é exatamente
+um entre `--network NOME|ID` (uma rede em que você entrou), `--rid RID` (chat
+privado com esse peer) ou `--chat ID` (de `chat list`).
+
+```sh
+openrad chat list
+openrad chat send --network 'Friends LAN' olá a todos
+openrad chat history --network 'Friends LAN' --count 20
+openrad chat send --rid 123456789 oi
+openrad chat edit --rid 123456789 ID_MENSAGEM 'oi de novo'
+openrad chat delete --rid 123456789 ID_MENSAGEM
+openrad chat listen
+```
+
+As linhas do histórico terminam com `#ID_MENSAGEM` para `edit`, `delete` e
+`read`. Chats de rede não exigem entrada separada; chats privados são abertos
+pelo primeiro `send` (ou `open`) e reabertos pela próxima mensagem depois de
+`close`. O servidor recusa uma segunda mensagem em cerca de dois segundos;
+por isso o serviço espaça envios e edições em 2 s e repete automaticamente a
+recusa por flood. Excluir a mensagem de outro membro é recusado (`server error
+20`). Mensagens privadas recebidas são marcadas como entregues
+automaticamente; `read` (e o desktop, com o chat aberto) envia a confirmação de
+leitura. O texto das mensagens aparece em `history`/`listen` e no desktop, mas
+nunca nos diagnósticos. `listen` consulta o registro limitado de eventos do
+serviço (256 eventos); um ouvinte interrompido informa eventos pulados em vez
+de repeti-los. O formato do protocolo está em
+[`clients/python/docs/CHAT.md`](../clients/python/docs/CHAT.md).
+
 ## Servidor personalizado
 
 Um servidor próprio que fale o protocolo do OpenRad pode substituir o
@@ -370,6 +403,16 @@ Os argumentos em maiúsculas são marcadores para os valores que você fornece.
 | `server [show]` | Mostrar o servidor usado pelo perfil e se há identidade salva nele. |
 | `server set --host IPV4 [--port PORTA] [--modulus ARQUIVO]` | Usar um servidor próprio compatível com o protocolo. |
 | `server reset` | Voltar ao servidor oficial e à identidade salva dele. |
+| `chat list` | Listar chats de rede e chats privados. |
+| `chat send DESTINO TEXTO...` | Enviar uma mensagem; `--rid` abre um chat privado se necessário. |
+| `chat history DESTINO [--count N] [--before ID\|--after ID]` | Buscar mensagens no servidor. |
+| `chat open RID` | Abrir ou reabrir um chat privado com um peer. |
+| `chat read DESTINO [--message ID]` | Enviar confirmação de leitura (padrão: a mensagem mais recente). |
+| `chat typing DESTINO` | Enviar aviso de digitação. |
+| `chat edit DESTINO ID_MENSAGEM TEXTO...` | Editar uma de suas mensagens. |
+| `chat delete DESTINO ID_MENSAGEM...` | Excluir suas mensagens. |
+| `chat close DESTINO` | Fechar um chat privado. |
+| `chat listen [--duration SEGUNDOS]` | Mostrar eventos de chat recebidos (linhas JSON com `--json`). |
 
 Aliases disponíveis: `provision` para `init`, `public-networks` para `search`,
 `create-network` para `create` e `delete-network` para `delete`.

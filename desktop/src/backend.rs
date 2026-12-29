@@ -1,6 +1,7 @@
 use crate::storage::{self, Paths, Settings};
 use anyhow::{ensure, Context, Result};
 use openrad::{
+    chat::ChatRequest,
     daemon::{CustomServer, ServicePreferencePatch, ServicePreferences},
     i18n::LanguagePreference,
     output::ReportDirectory,
@@ -86,6 +87,19 @@ pub enum Notice {
     ConnectionPreferences(Settings),
     BroadcastPreference(runtime::BroadcastSelection),
     BlockList(runtime::BlockList),
+    Chat(ChatNotice),
+}
+/// Chat replies and events. Chat uses the service's own commands and event
+/// polling, so it never waits behind network operations or status polls.
+#[derive(Clone, Debug)]
+pub enum ChatNotice {
+    Reply {
+        request: ChatRequest,
+        ok: bool,
+        message: String,
+        data: serde_json::Value,
+    },
+    Events(Vec<serde_json::Value>),
 }
 pub enum Action {
     Connect,
@@ -105,6 +119,7 @@ pub enum Action {
     Import(PathBuf),
     Engine(runtime::Command),
     DiagnosticBundle,
+    Chat(ChatRequest),
     Shutdown,
 }
 /// A custom server entered in Settings. The modulus file may be omitted when
@@ -421,6 +436,7 @@ fn manager(
         ));
     }
     let mut connect = should_autoconnect(&settings, loaded.is_ok(), service_running);
+    let mut chat_poller: Option<Arc<AtomicBool>> = None;
     let mut next_status = Instant::now();
     #[cfg(unix)]
     let mut next_trim = Instant::now() + MEMORY_TRIM_INTERVAL;
@@ -579,6 +595,12 @@ fn manager(
                         .unwrap_or("Using the shared VPN session")
                         .to_owned();
                     let key = (phase.clone(), message.clone());
+                    if phase == Phase::Connected && chat_poller.is_none() {
+                        let stop = Arc::new(AtomicBool::new(false));
+                        let (dir, stop_poll, publish) = (dir.clone(), stop.clone(), report.clone());
+                        thread::spawn(move || poll_chat_events(&dir, &stop_poll, &publish));
+                        chat_poller = Some(stop);
+                    }
                     if last_phase.as_ref() != Some(&key) {
                         last_phase = Some(key);
                         report(Notice::Phase(phase, message));
@@ -599,6 +621,9 @@ fn manager(
                     catalog_generation = None;
                     report(Notice::CatalogGeneration(None));
                     last_phase = None;
+                    if let Some(stop) = chat_poller.take() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
                     report(Notice::Phase(
                         Phase::Disconnected,
                         "Disconnected · interface removed".into(),
@@ -651,7 +676,32 @@ fn manager(
                 operation(stop_service(&dir));
                 next_status = Instant::now();
             }
+            Ok(Action::Chat(request)) => {
+                let (dir, publish) = (dir.clone(), report.clone());
+                thread::spawn(move || {
+                    let result = daemon::request_with_timeout(
+                        &dir,
+                        &Request::Chat {
+                            request: request.clone(),
+                        },
+                        daemon::CHAT_REQUEST_TIMEOUT,
+                    );
+                    let (ok, message, data) = match result {
+                        Ok(reply) => (reply.ok, reply.message, reply.data),
+                        Err(error) => (false, format!("{error:#}"), serde_json::Value::Null),
+                    };
+                    publish(Notice::Chat(ChatNotice::Reply {
+                        request,
+                        ok,
+                        message,
+                        data,
+                    }));
+                });
+            }
             received @ (Ok(Action::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected)) => {
+                if let Some(stop) = chat_poller.take() {
+                    stop.store(true, Ordering::Relaxed);
+                }
                 // Closing a frontend leaves the shared service available to CLI
                 // clients. Only an interactive close can be kept open for retry.
                 let saved = (|| -> Result<()> {
@@ -1371,6 +1421,40 @@ fn checked_request(
 
 // Move owned JSON subtrees into deserialization. Missing fields retain the
 // read-only indexing behavior (null), including malformed non-object replies.
+/// Long-poll the service's chat events while it runs. The cursor starts at
+/// the newest event, so a frontend never replays chat it did not observe.
+fn poll_chat_events(dir: &openrad::daemon::DataDir, stop: &AtomicBool, report: &Report) {
+    use openrad::daemon::{request_with_timeout, Request};
+    let mut cursor = None;
+    while !stop.load(Ordering::Relaxed) {
+        let wait_ms = if cursor.is_some() { 10_000 } else { 0 };
+        match request_with_timeout(
+            dir,
+            &Request::ChatEvents {
+                after: cursor,
+                wait_ms,
+            },
+            Duration::from_secs(20),
+        ) {
+            Ok(mut reply) if reply.ok => {
+                cursor = reply.data["next"].as_u64().or(cursor);
+                if let serde_json::Value::Array(events) =
+                    take_reply_field(&mut reply.data, "events")
+                {
+                    if !events.is_empty() && !stop.load(Ordering::Relaxed) {
+                        report(Notice::Chat(ChatNotice::Events(events)));
+                    }
+                }
+            }
+            _ => {
+                let until = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}
 fn take_reply_field(data: &mut serde_json::Value, field: &str) -> serde_json::Value {
     data.as_object_mut()
         .and_then(|object| object.remove(field))
