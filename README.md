@@ -19,8 +19,8 @@ sharing one wire format:
 
 | Client | Path | Status | Version |
 | --- | --- | --- | --- |
-| Rust (desktop + CLI) | `src/`, `desktop/` | stable, canonical | 2.4.0 |
-| Android | [`clients/android/`](clients/android/README.md) | stable | 2.4.0 |
+| Rust (desktop + CLI) | `src/`, `desktop/` | stable, canonical | 2.4.6 |
+| Android | [`clients/android/`](clients/android/README.md) | stable | 2.4.5 |
 | Python (research) | [`clients/python/`](clients/python/README.md) | beta | 2.4.0 |
 | Paper plugin (Minecraft servers) | [`clients/plugin/`](clients/plugin/README.md) | beta | 2.4.0 |
 | Fabric mod (Minecraft clients) | [`clients/mod/`](clients/mod/README.md) | beta | 2.4.0 |
@@ -84,7 +84,7 @@ for protocol and transport details.
 
 Download the latest packages and SHA-256 checksums from the
 [GitHub releases page](https://github.com/gringoestrangeiro/openrad/releases).
-The current release is **[2.4.0](docs/releases/2.4.0.md)**; see the
+The current release is **[2.4.6](docs/releases/2.4.6.md)**; see the
 [changelog](CHANGELOG.md) for earlier versions. Windows remains experimental.
 The Paper plugin and Fabric mod are now beta.
 
@@ -94,10 +94,10 @@ Preserve any important data before uninstalling the old version and installing 2
 
 - **Linux:** Extract the archive, keep `openrad` and `openrad-desktop` together,
   then follow the [Linux setup guide](docs/linux.md).
-- **Windows:** Run `OpenRad-Setup-2.4.0.exe` from the release package. It installs the
+- **Windows:** Run `OpenRad-Setup-2.4.6.exe` from the release package. It installs the
   application and its TAP-Windows6 driver. See the [Windows guide](docs/windows.md)
   for installation, diagnostics, and current limitations.
-- **Android:** Install `openrad-2.4.0-android.apk` (Android 8.0 or newer).
+- **Android:** Install `openrad-2.4.5-android.apk` (Android 8.0 or newer).
   See the [Android client guide](clients/android/README.md).
 - **Minecraft server (Paper 1.17–1.21.x or 26.x, beta):** Put the
   `OpenRadPlugin-2.4.0-paper-<versions>.jar` whose name includes your Paper version (for

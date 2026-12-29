@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.6 (Rust)
+
+- Accept up to 4,096 roster entries without increasing the peer worker cap.
+- Explain roster overflow and restricted Linux TAP authorization in the desktop.
+- See [release notes](docs/releases/2.4.6.md) and [detailed changes](docs/releases/2.4.6-changes.md).
+
 ## 2.4.5 (Rust and Android)
 
 - Harden local IPC, peer ARP validation, session lifecycle and reconnect handling.
