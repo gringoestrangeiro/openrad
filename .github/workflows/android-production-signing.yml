@@ -67,13 +67,13 @@ jobs:
           old_cert,old_package,old_raw=info(os.environ['OLD_APK'])
           new_cert,new_package,new_raw=info(os.environ['NEW_APK'])
           assert old_cert == '60d1baa1d9b7e24240100d8a8622aba65703d8d78121b91dffbc897619c0d529', 'Legacy reference certificate mismatch'
-          assert new_cert == 'd640c7714a7998077b102736d0598d367457e6babbc9774b0051f12294848221', 'PRODUCTION RELEASE BLOCKED: replacement certificate mismatch'
-          assert old_cert != new_cert, 'Expected the 2.4.0 replacement signing key'
+          assert new_cert == 'a1e773fbd0ed6c27e0657235f1887735dde7a1e7040b1f1e19f2dd88448ef00b', 'PRODUCTION RELEASE BLOCKED: 2.5.0 certificate mismatch'
+          assert old_cert != new_cert, 'Expected the 2.5.0 signing key'
           assert "name='com.openrad.mobile'" in old_package and "versionCode='9'" in old_package, 'Official reference APK mismatch'
           code, name = os.environ['VERSION_CODE'], os.environ['VERSION_NAME']
           assert "name='com.openrad.mobile'" in new_package and f"versionCode='{code}'" in new_package and f"versionName='{name}'" in new_package, 'APK package/version mismatch'
           assert 'Verified using v2 scheme (APK Signature Scheme v2): true' in new_raw or 'Verified using v3 scheme (APK Signature Scheme v3): true' in new_raw, 'Missing modern compatible Android signing scheme'
-          print('PASS: pinned 2.4.0 replacement signing certificate; clean installation required')
+          print('PASS: pinned 2.5.0 signing certificate; clean installation required')
           print(f'PASS: package com.openrad.mobile, versionCode {code}, versionName {name}')
           VERIFY
           mkdir -p ../../dist/android-release-signed

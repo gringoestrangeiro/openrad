@@ -1,10 +1,12 @@
 # Changelog
 
-## 2.4.6 (Rust)
+## 2.5.0
 
-- Accept up to 4,096 roster entries without increasing the peer worker cap.
-- Explain roster overflow and restricted Linux TAP authorization in the desktop.
-- See [release notes](docs/releases/2.4.6.md) and [detailed changes](docs/releases/2.4.6-changes.md).
+- Add Radmin VPN chat to the Rust daemon/CLI, desktop, and Python client: network and private chats, history, typing and read receipts, edit/delete, and unread counts, with bounded queues and server pacing.
+- Accept up to 4,096 roster entries without increasing the 1,024 peer worker ceiling.
+- Explain roster overflow and restricted Linux TAP authorization (NoNewPrivs) in the desktop and document recovery for restricted launchers.
+- Align version 2.5.0 across Rust desktop/CLI, Android (versionCode 13), Python metadata and the self-hosted Go server; Paper and Fabric remain 2.4.0 and are not part of this release.
+- See [release notes](docs/releases/2.5.0.md) and [detailed changes](docs/releases/2.5.0-changes.md).
 
 ## 2.4.5 (Rust and Android)
 

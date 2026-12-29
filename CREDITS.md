@@ -13,3 +13,5 @@ The desktop embeds **Noto Sans Regular**, Copyright 2022 The Noto Project Author
 **@qjjer** contributed the Simplified Chinese Android translation in [PR #26](https://github.com/gringoestrangeiro/openrad/pull/26) and reported and investigated the Android direct TCP/IPv6 interoperability problem in [issue #25](https://github.com/gringoestrangeiro/openrad/issues/25).
 
 [Baptiste Rajaut (@baptisterajaut)](https://github.com/baptisterajaut) contributed a robustness audit and fixes for reliable UDP flow control, full-size Ethernet frames, display-name decoding, identity provisioning, reconnection, and TAP helper cleanup in [PR #1](https://github.com/gringoestrangeiro/openrad/pull/1).
+
+**ArthurSimin** contributed [PR #29](https://github.com/gringoestrangeiro/openrad/pull/29): separate 4,096-entry roster and 1,024-worker limits, roster-overflow error messaging, and Linux TAP `NoNewPrivs` diagnostics with localized strings and recovery guidance. The original commits are preserved in the 2.5.0 history.

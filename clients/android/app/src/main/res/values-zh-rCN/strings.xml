@@ -189,4 +189,6 @@
     <string name="block_limit">隐蔽屏蔽最多支持 %1$d 个地址</string>
     <string name="block_added">已对 %1$s 应用隐蔽屏蔽</string>
     <string name="block_removed">已移除对 %1$s 的隐蔽屏蔽</string>
+    <string name="tap_restricted_launcher">Linux 阻止了 TAP 授权（NoNewPrivs）。请停止 VPN 服务，关闭 OpenRad，然后从桌面应用程序菜单重新打开。</string>
+    <string name="roster_limit_title">网络成员过多</string>
 </resources>
