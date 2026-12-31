@@ -1,5 +1,7 @@
 # OpenRad
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 OpenRad is an open-source Rust reimplementation of Radmin VPN. It provides a
 virtual Ethernet interface, a native desktop client, a headless CLI, and
 compatible clients plus a self-hosted coordination server in one monorepo.
