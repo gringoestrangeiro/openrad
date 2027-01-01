@@ -32,7 +32,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Download exact CI installer and check SHA256
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,8 +87,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -117,7 +117,7 @@ jobs:
             adb shell pidof com.openrad.mobile.debug | grep -E '^[0-9]+'
             adb shell dumpsys package com.openrad.mobile.debug | grep -q 'com.openrad.mobile.vpn.OpenRadVpnService'
             ./clients/android/gradlew -p clients/android --no-daemon :app:connectedDebugAndroidTest
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: openrad-2.2.0-android-emulator-results
@@ -132,7 +132,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: '1.95.0'
