@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -41,7 +41,7 @@ jobs:
           (cd dist/android-preview && sha256sum "openrad-$version-android-DEBUG-preview.apk" > SHA256SUMS)
           printf '%s\n' 'TEST VERSION ONLY — NOT A PRODUCTION UPDATE' 'Android applicationId: com.openrad.mobile.debug' "Version: $version" 'This debug build installs separately from the original com.openrad.mobile.' 'Do not publish this as the production Android APK.' > dist/android-preview/README-FIRST.txt
           printf 'Source commit: %s\n' "$GITHUB_SHA" >> dist/android-preview/README-FIRST.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: openrad-android-DEBUG-preview
           path: dist/android-preview/
